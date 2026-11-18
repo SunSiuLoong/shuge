@@ -1,5 +1,8 @@
 package com.sunbo.shuge;
 
+import android.content.res.Configuration;
+import android.graphics.Color;
+import android.graphics.drawable.ColorDrawable;
 import android.os.Build;
 
 import com.getcapacitor.JSObject;
@@ -36,5 +39,53 @@ public class SystemColorPlugin extends Plugin {
             ret.put("accent3", colorOf(android.R.color.system_accent3_200));
         }
         call.resolve(ret);
+    }
+
+    /**
+     * [shuge] 读系统明暗（uiMode 的 NIGHT_MASK）。
+     * WebView 的 prefers-color-scheme 在部分 ROM/WebView 版本上不可靠
+     * （系统已切亮色、matchMedia 仍报 dark），前端以这里的值为准。
+     */
+    @PluginMethod
+    public void getDarkMode(PluginCall call) {
+        int mask = getContext().getResources()
+            .getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+        JSObject ret = new JSObject();
+        ret.put("dark", mask == Configuration.UI_MODE_NIGHT_YES);
+        call.resolve(ret);
+    }
+
+    /**
+     * [shuge] 系统明暗切换时通知前端。Capacitor 的 Bridge 会在
+     * onConfigurationChanged 里调这个钩子。
+     */
+    @Override
+    protected void handleOnConfigurationChanged(Configuration newConfig) {
+        super.handleOnConfigurationChanged(newConfig);
+        int mask = newConfig.uiMode & Configuration.UI_MODE_NIGHT_MASK;
+        JSObject ret = new JSObject();
+        ret.put("dark", mask == Configuration.UI_MODE_NIGHT_YES);
+        notifyListeners("systemDarkChanged", ret);
+    }
+
+    /**
+     * [shuge] 同步 Activity 窗口背景色。老 WebView（<140）走 SystemBars 的
+     * 原生 padding 路径时，状态栏区域露出的是窗口背景（capacitor.config
+     * 里静态的 #FBF9F4），暗色主题下会是一条刺眼的白边——前端在主题/路由
+     * 变化时调这个方法，把窗口背景刷成当前页面的底色。新 WebView 的
+     * passthrough 路径看不到窗口背景，调了也无害。
+     */
+    @PluginMethod
+    public void setWindowBackground(PluginCall call) {
+        String color = call.getString("color");
+        getActivity().runOnUiThread(() -> {
+            try {
+                getActivity().getWindow()
+                    .setBackgroundDrawable(new ColorDrawable(Color.parseColor(color)));
+            } catch (Exception ignored) {
+                // 颜色串非法就保持原样
+            }
+        });
+        call.resolve();
     }
 }

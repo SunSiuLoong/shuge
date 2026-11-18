@@ -1,4 +1,4 @@
-import { resolveTheme, type FontKey, type ReaderSettings, type ResolvedTheme } from '../settings'
+import { resolveTheme, settings, type FontKey, type ReaderSettings, type ResolvedTheme } from '../settings'
 
 export interface ReaderPalette {
   bg: string
@@ -73,21 +73,50 @@ export const READER_PALETTES: Record<ResolvedTheme, ReaderPalette> = {
 }
 
 /** 阅读页根节点要覆盖的 CSS 变量，让顶栏/底栏/浮层跟着阅读配色走 */
-export const readerVars = (p: ReaderPalette): Record<string, string> => ({
-  '--bg': p.bg,
-  '--bg-alt': p.bg,
-  '--surface': p.surface,
-  '--surface-2': p.surface2,
-  '--text': p.text,
-  '--text-2': p.text2,
-  '--text-3': p.text3,
-  '--accent': p.accent,
-  '--accent-soft': p.accentSoft,
-  /* 夜读的 accent 偏亮，白字压上去只有 3.3:1，改用深字 */
-  '--on-accent': p.bg === '#16181a' ? '#14161a' : '#ffffff',
-  '--line': p.line,
-  '--scrim': p.scrim,
-})
+export const readerVars = (p: ReaderPalette): Record<string, string> => {
+  const vars: Record<string, string> = {
+    '--bg': p.bg,
+    '--bg-alt': p.bg,
+    '--surface': p.surface,
+    '--surface-2': p.surface2,
+    '--text': p.text,
+    '--text-2': p.text2,
+    '--text-3': p.text3,
+    '--accent': p.accent,
+    '--accent-soft': p.accentSoft,
+    /* 夜读的 accent 偏亮，白字压上去只有 3.3:1，改用深字 */
+    '--on-accent': p.bg === '#16181a' ? '#14161a' : '#ffffff',
+    '--line': p.line,
+    '--scrim': p.scrim,
+  }
+  /* [shuge] 液态玻璃外观下，阅读页的 --glass-* 必须跟着阅读配色走：
+     底色取 p.bg（同顶栏/正文同源，避免白玻璃压暖纸显成白带）；
+     alpha 参考 Lumi_Books 的对比遮罩（neutral veil 0.60）——透一点点，
+     靠 blur 保住文字可读性 */
+  if (settings.uiStyle === 'glass') {
+    const night = p.bg === '#16181a'
+    /* 实底占比 = 100 - 设置里的「玻璃透明度」。这里原先写死 60/62，
+       导致阅读页顶底栏和目录抽屉不跟滑条走。夜读 +2 个百分点：
+       深底上的模糊更容易透出正文笔画。
+       [shuge] 基底必须用 surface 而不是 bg：玻璃盖在同色正文底上，
+       alpha 再怎么调视觉上也零变化（面板和页面融成一块）。
+       surface 与 bg 有一档明暗差，玻璃才「浮」得起来 */
+    const solid = Math.min(92, Math.max(8, 100 - settings.glassOpacity))
+    const alpha = night ? Math.min(92, solid + 2) : solid
+    vars['--glass-bg'] = `color-mix(in srgb, ${p.surface} ${alpha}%, transparent)`
+    vars['--glass-line'] = night ? 'rgba(255,255,255,0.14)' : 'rgba(255,255,255,0.7)'
+    vars['--glass-highlight'] = night
+      ? 'inset 0 1px 0 rgba(255,255,255,0.08)'
+      : 'inset 0 1px 0 rgba(255,255,255,0.35)'
+    vars['--glass-shadow'] = night
+      ? '0 12px 40px -16px rgba(0,0,0,0.72)'
+      : '0 12px 40px -16px rgba(40,32,24,0.32)'
+    vars['--glass-blur-bar'] = '22px'
+    vars['--glass-blur-sheet'] = '30px'
+    vars['--glass-saturate'] = '180%'
+  }
+  return vars
+}
 
 /** 字体文件绝对地址：注入到 iframe 的 CSS 里必须用绝对 URL */
 const fontUrl = (): string => {
@@ -170,6 +199,10 @@ export const buildReaderCSS = (s: ReaderSettings, custom?: CustomFontRef | null)
       color: ${p.text} !important;
       font-family: ${family} !important;
       line-height: ${s.lineHeight} !important;
+      /* [shuge] 字重/字间距（readest fontWeight / letterSpacing 对齐项）。
+         内置宋体只有 400 一档，其他档位交给浏览器合成加粗/减淡 */
+      font-weight: ${s.fontWeight} !important;
+      letter-spacing: ${s.letterSpacing}em !important;
       text-rendering: optimizeLegibility;
       -webkit-font-smoothing: antialiased;
     }
@@ -177,13 +210,16 @@ export const buildReaderCSS = (s: ReaderSettings, custom?: CustomFontRef | null)
     p, li, dd, dt, blockquote, td, th {
       font-family: ${family} !important;
       line-height: ${s.lineHeight} !important;
+      font-weight: ${s.fontWeight} !important;
+      letter-spacing: ${s.letterSpacing}em !important;
       color: ${p.text} !important;
     }
 
     p {
       font-size: 1em !important;
       text-indent: ${indent} !important;
-      margin: 0 0 0.35em !important;
+      /* [shuge] 段间距（readest paragraphMargin 对齐项），旧版固定 0.35em */
+      margin: 0 0 ${s.paragraphMargin}em !important;
       text-align: ${align} !important;
       text-justify: inter-ideograph;
       hanging-punctuation: allow-end last;
@@ -210,8 +246,10 @@ export const buildReaderCSS = (s: ReaderSettings, custom?: CustomFontRef | null)
        没指定的标题自然继承 body 的主题色。 */
     ${theme === 'night' ? `h1, h2, h3, h4, h5, h6 { color: ${p.text} !important; }` : ''}
 
-    /* 插图：约束进视口，避免分页时被切两半或撑破栏宽 */
-    img, svg, video, image {
+    /* 插图：约束进视口，避免分页时被切两半或撑破栏宽。
+       [shuge] audio 也一并约束：EPUB 3.3 核心媒体类型含 MP3/M4A/OPUS，
+       有些书的 <audio controls> 原生宽 300px，窄屏分栏下会溢出栏宽。 */
+    img, svg, video, audio, image {
       max-width: 100% !important;
       max-height: 88vh !important;
       height: auto !important;
