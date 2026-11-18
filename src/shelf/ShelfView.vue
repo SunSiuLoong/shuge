@@ -50,6 +50,7 @@ import CoverSheet from './CoverSheet.vue'
 import BatchTagSheet from './BatchTagSheet.vue'
 import LinkSheet from '../links/LinkSheet.vue'
 import ConfirmDialog from '../ui/ConfirmDialog.vue'
+import InfoDialog from '../ui/InfoDialog.vue'
 import { useSwipe } from '../ui/swipe'
 import PromptDialog from '../ui/PromptDialog.vue'
 import { openInApp } from '../links/inapp'
@@ -67,6 +68,15 @@ const metaBook = ref<Book | null>(null)
 const coverBook = ref<Book | null>(null)
 const editBook = ref<Book | null>(null)
 const summary = ref<string | null>(null)
+
+/** 导入结果弹窗：条数、失败明细、引用说明 */
+const importReport = ref<{
+  title: string
+  lines: string[]
+  details: string[]
+  noteTitle: string
+  note: string
+} | null>(null)
 
 /** 批量管理：进去以后点卡片是勾选，不是开书 */
 const selecting = ref(false)
@@ -130,21 +140,30 @@ const pickByRef = async (): Promise<void> => {
   }
 }
 
-const finishImport = async (
-  items: { file: File; ref?: { refKey?: string; refUri?: string } }[],
-): Promise<void> => {
+const finishImport = async (items: ImportItem[]): Promise<void> => {
   const results = await importItems(items)
-  const added = results.filter((r) => r.status === 'added').length
+  const added = results.filter((r) => r.status === 'added')
   const dup = results.filter((r) => r.status === 'duplicate').length
-  const failed = results.filter((r) => r.status === 'failed').length
-  const parts = [`导入 ${added} 本`]
-  if (dup) parts.push(`${dup} 本重复已跳过`)
-  if (failed) {
-    const first = results.find((r) => r.status === 'failed')
-    parts.push(`${failed} 本失败${first?.reason ? `：${first.reason}` : ''}`)
+  const failed = results.filter((r) => r.status === 'failed')
+  // 引用模式的书没复制进书库：弹窗要说清「引用」是什么意思，否则用户看到书卡上的角标不知道能不能删原文件
+  const refAdded = added.filter((r) => r.ref).length
+
+  const lines: string[] = [added.length ? `新增 ${added.length} 本` : '没有新增书籍']
+  if (dup) lines.push(`${dup} 本重复，已跳过`)
+  if (failed.length) lines.push(`${failed.length} 本没能导入`)
+
+  const details = failed.slice(0, 4).map((f) => `${f.name}：${f.reason ?? '解析失败'}`)
+  if (failed.length > 4) details.push(`另有 ${failed.length - 4} 本失败，原因相同或类似`)
+
+  importReport.value = {
+    title: added.length ? '导入完成' : failed.length ? '没有导入成功' : '没有导入新书',
+    lines,
+    details,
+    noteTitle: refAdded ? '关于「引用」标记' : '',
+    note: refAdded
+      ? `这 ${refAdded} 本没有复制进书库，只记住了原文件在手机里的位置 —— 不占第二份空间、导入也快，书架封面上会带一个「引用」角标。原文件一旦被移动、删除，或者文件夹授权失效，这本就打不开了。想真正存进书库：设置 → 书架 → 关掉「引用原文件」，再导入一次。`
+      : '',
   }
-  // 失败原因要留得住，别 4 秒就没了
-  toast(parts.join('，'), failed ? 9000 : 4000)
 }
 
 const onPicked = async (e: Event): Promise<void> => {
@@ -962,6 +981,19 @@ onMounted(() => {
     <!-- 结果提示 -->
     <Transition name="fade">
       <div v-if="summary" class="toast">{{ summary }}</div>
+    </Transition>
+
+    <!-- 导入结果弹窗：toast 一闪而过，条数多、带失败原因时读不完，这里停下来让用户看清 -->
+    <Transition name="fade">
+      <InfoDialog
+        v-if="importReport"
+        :title="importReport.title"
+        :lines="importReport.lines"
+        :details="importReport.details"
+        :note-title="importReport.noteTitle"
+        :note="importReport.note"
+        @close="importReport = null"
+      />
     </Transition>
 
     <!-- 书籍操作 -->
