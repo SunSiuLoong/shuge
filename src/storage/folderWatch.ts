@@ -121,27 +121,32 @@ let running = false
 
 /**
  * 自动导入：仅在「开了自动导入 + 已选过文件夹 + 原生环境」时工作。
- * 静默执行，任何异常都不打扰用户（文件夹被删、授权失效等只记在结果里）。
+ * 任何异常都不打扰用户（文件夹被删、授权失效等只记在结果里）。
+ *
+ * 返回值：本次真的导入了才返回汇总（含 0 本成功、N 本失败的情况），
+ * 没开 / 被节流 / 没有新书 / 出错都返回 null——调用方据此决定要不要给提示。
  */
-export const autoImportFromFolder = async (): Promise<void> => {
-  if (!isNative || !settings.folderAutoImport || !settings.folderName) return
-  if (running) return
+export const autoImportFromFolder = async (): Promise<ImportSummary | null> => {
+  if (!isNative || !settings.folderAutoImport || !settings.folderName) return null
+  if (running) return null
   // 回前台可能连续触发几次，5 分钟内只扫一次
-  if (Date.now() - lastRun < 5 * 60 * 1000) return
+  if (Date.now() - lastRun < 5 * 60 * 1000) return null
   /* 关键：先问原生有没有保存的授权。只看 settings.folderName 不够——
      App 重装 / 清数据后 JS 侧还留着旧名字，但原生授权没了，
      这时 scan() 会拉起目录选择器，用户一开 App 就被弹窗糊脸。 */
-  if (!(await hasNativeFolder().catch(() => false))) return
+  if (!(await hasNativeFolder().catch(() => false))) return null
   lastRun = Date.now()
   running = true
   try {
     const { fresh } = await scanWatched()
-    if (!fresh.length) return
+    if (!fresh.length) return null
     const batch = fresh.slice(0, MAX_AUTO_PER_RUN)
     const r = await importScanned(batch)
     reportAuto(r.added, r.failed)
+    return r
   } catch {
     /* 授权失效 / 文件夹被删：静默跳过，用户下次手动扫描时会重新弹选择器 */
+    return null
   } finally {
     running = false
   }
