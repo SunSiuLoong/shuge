@@ -104,79 +104,12 @@ html:not([data-scheme]) {
   --glass-shadow: 0 12px 40px -16px rgba(40, 32, 24, 0.32);
 }
 
-/* ============ UI 风格 1：原生（MD3 / Material You） ============
-   [shuge] 按 MD3 baseline 规范重做：颜色角色由 monet.ts 的 md3Roles 从取色源
-   生成并映射到 App 令牌（--bg/--surface/--text/--accent…），这里只负责
-   「元素怎么用角色」——表面容器、圆角形状、控件状态层。
-   参考 Material 3 / M3 Expressive：大圆角 16-28、胶囊控件、tonal surface、
-   选中态用 secondary-container 而非 primary 实色。 */
+/* ============ UI 风格 1：原生（M3 Expressive） ============
+   [m3e] 原生外观的规则已整体搬到 styles/m3e.css（清单更长，单独一个文件好维护）。
+   这里保留一条最小约束：圆角档位，供未单独声明的元素兜底。 */
 [data-style='monet'] {
-  --radius: 10px;
-  --radius-lg: 20px;
-}
-
-[data-style='monet'] body {
-  background-image: var(--monet-wash, none);
-  background-attachment: fixed;
-  background-size: cover;
-}
-
-/* 深色下 accent 更亮，accent 底上的字换深字 */
-[data-style='monet'][data-scheme='dark'] {
-  --on-accent: #10130e;
-}
-
-/* 顶栏：surface 容器半透明 + 轻模糊，滚动后加描边（M3 top app bar） */
-[data-style='monet'] .topbar {
-  background: color-mix(in srgb, var(--surface) 72%, transparent);
-  backdrop-filter: blur(16px) saturate(140%);
-}
-
-[data-style='monet'] .topbar__title {
-  font-weight: 500;
-  letter-spacing: 0.01em;
-}
-
-/* 卡片封面阴影染一点主色 */
-[data-style='monet'] .card__cover {
-  box-shadow: 0 12px 30px -16px var(--accent);
-}
-
-/* 选中态统一走 secondary-container（M3 filter chip / nav 的选中面） */
-[data-style='monet'] .chip.is-active,
-[data-style='monet'] .seg.seg .seg__item.is-active,
-[data-style='monet'] .seg__item.is-active {
-  background: var(--md-secondary-container, var(--accent-soft));
-  color: var(--md-on-secondary-container, var(--text));
-  border-color: transparent;
-  font-weight: 600;
-}
-
-/* 标签页选中：secondary-container 胶囊 */
-[data-style='monet'] .tab {
-  border-color: var(--line);
-}
-
-[data-style='monet'] .tab.is-active {
-  background: var(--md-secondary-container, var(--accent));
-  color: var(--md-on-secondary-container, var(--on-accent));
-  border-color: transparent;
-}
-
-/* FAB 用 primary-container + on-primary-container（M3 FAB baseline） */
-[data-style='monet'] .fab,
-[data-style='monet'] .empty__btn {
-  --fab-bg: var(--md-primary-container, var(--accent));
-  --fab-fg: var(--md-on-primary-container, var(--on-accent));
-  --fab-line: transparent;
-  --fab-shadow: 0 10px 26px -12px color-mix(in srgb, var(--accent) 55%, transparent);
-}
-
-/* 顶栏工具浮块：primary 8% 淡染 */
-[data-style='monet'] .topbar__tools {
-  --tools-bg: color-mix(in srgb, var(--accent) 10%, transparent);
-  --tools-line: transparent;
-  --tools-shadow: 0 6px 18px -12px color-mix(in srgb, var(--accent) 70%, transparent);
+  --radius: 12px;
+  --radius-lg: 28px;
 }
 
 /* ============ UI 风格 1：极简（厚墨 / 轻墨风） ============
@@ -447,6 +380,148 @@ html:not([data-scheme]) {
     --fab-bg: var(--accent);
     --fab-blur: none;
   }
+}
+
+/* ============ 极简（厚墨/轻墨风）：阅读页与所有浮层 ============
+   配色变量由 reader/theme.ts 的 classic 分支喂给阅读页根节点（否则会被阅读主题
+   的砖红强调色盖住），这里只管形态：去圆角、去投影、1px 细线分层。
+   正文排版不在此列——正文配色仍由阅读主题决定。 */
+
+/* 顶栏：只有底部一条细线，没有浮起的投影 */
+[data-style='classic'] .rbar--top {
+  box-shadow: none;
+}
+
+/* 底栏：厚墨的工具栏是直角、贴底，不画圆角也不投影 */
+[data-style='classic'] .rbar--bottom {
+  border-radius: 0;
+  box-shadow: none;
+}
+
+[data-style='classic'] .rbar__title {
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: 0;
+  color: var(--text);
+}
+
+[data-style='classic'] .rbtn,
+[data-style='classic'] .rnav {
+  border-radius: 8px;
+}
+
+/* 进度拇指：一个小蓝点，不要投影 */
+[data-style='classic'] .slider::-webkit-slider-thumb {
+  box-shadow: none;
+}
+
+/* 目录抽屉：白面直角，靠左侧一条细线与正文分开 */
+[data-style='classic'] .drawer {
+  box-shadow: none;
+}
+
+[data-style='classic'] .toc.toc {
+  border-radius: 0;
+  border-left: 1px solid var(--line);
+  background: var(--surface);
+}
+
+[data-style='classic'] .toc__title {
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+/* 排版 / 搜索 / 书评面板：一张白纸片，直角、顶部一条线 */
+[data-style='classic'] .sheet.sheet {
+  border-radius: 0;
+  box-shadow: none;
+  border-top: 1px solid var(--line);
+}
+
+[data-style='classic'] .sheet__head {
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+}
+
+/* 行与行之间切 1px 细线（厚墨的列表就是这么分的）：每行（除首行）一条顶线，
+   不依赖相邻兄弟——行间夹提示文字时线不能断 */
+[data-style='classic'] .row:not(:first-child) {
+  border-top: 1px solid var(--line);
+}
+
+/* 面板里的分隔线元素与行线重复，极简下收掉（只影响阅读排版面板，设置页/社区不动） */
+[data-style='classic'] .sheet .divider {
+  display: none;
+}
+
+/* 选项片：小方角、灰底；选中换成浅蓝底 + 蓝字加粗，不铺实心色块 */
+[data-style='classic'] .chip.chip {
+  border-radius: 8px;
+  color: var(--text-2);
+}
+
+[data-style='classic'] .chip.chip.is-active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 700;
+}
+
+[data-style='classic'] .chip.chip--ghost {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--line);
+  outline: none;
+}
+
+[data-style='classic'] .stepper.stepper {
+  border-radius: 8px;
+}
+
+[data-style='classic'] .fontchip.fontchip {
+  border-radius: 8px;
+}
+
+[data-style='classic'] .fontchip.fontchip.is-active {
+  background: var(--accent-soft);
+  outline-color: transparent;
+}
+
+[data-style='classic'] .fontchip.is-active .fontchip__pick,
+[data-style='classic'] .fontchip.is-active .fontchip__del {
+  color: var(--accent);
+}
+
+/* 主题色块：方一点，选中只描一圈蓝线，不要双环 */
+[data-style='classic'] .swatch__chip {
+  border-radius: 6px;
+}
+
+[data-style='classic'] .swatch.swatch.is-active .swatch__chip {
+  box-shadow: 0 0 0 2px var(--accent);
+}
+
+/* 开关：闭合时灰描边，开启时蓝底（颜色变量已跟着外观走） */
+[data-style='classic'] .switch.switch {
+  outline-color: #dde1e5;
+}
+
+[data-style='classic'] .switch.switch.is-on {
+  outline-color: transparent;
+}
+
+[data-style='classic'][data-scheme='dark'] .switch.switch {
+  outline-color: rgba(255, 255, 255, 0.14);
+}
+
+[data-style='classic'][data-scheme='dark'] .switch.switch.is-on {
+  outline-color: transparent;
+}
+
+/* 深色下原本为暖纸配色写的兜底灰（#9d998f）换成冷灰，跟极简的中性色一致 */
+[data-style='classic'][data-scheme='dark'] .tab__count,
+[data-style='classic'][data-scheme='dark'] .seg__item:not(.is-active) {
+  color: #a9aeb3;
 }
 
 /* —— 面板/浮层组 —— */
@@ -806,9 +881,23 @@ a {
   transition: opacity 190ms var(--ease), transform 190ms var(--ease);
 }
 
+/* 两层叠在同一舞台里交叉淡入：进来的压在出去的上面，出去的退得快一些。
+   进来的那层**不从 0 开始淡**——从 0 开始的两层都半透明，中间会透出底色，
+   整块区域看着就是「闪一下」；起点 0.92 只是压一点点，感观上是滑动为主 */
+.setfwd-enter-active,
+.setback-enter-active {
+  z-index: 2;
+}
+
+.setfwd-leave-active,
+.setback-leave-active {
+  z-index: 1;
+  transition-duration: 130ms;
+}
+
 /* 前进：新页从右侧滑入，旧页向左让位 */
 .setfwd-enter-from {
-  opacity: 0;
+  opacity: 0.92;
   transform: translateX(28px);
 }
 
@@ -819,7 +908,7 @@ a {
 
 /* 后退：镜像 */
 .setback-enter-from {
-  opacity: 0;
+  opacity: 0.92;
   transform: translateX(-28px);
 }
 
