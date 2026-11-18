@@ -72,7 +72,8 @@ const themes = Object.keys(THEME_LABELS) as ThemeKey[]
 const schemes = Object.keys(SCHEME_LABELS) as SchemeKey[]
 /* [shuge] 外观只放出「原生」：极简（默认）与液态玻璃（开发中）在设置里收起，
    代码与主题层全部保留，随时可以重新开放 */
-const styles: UiStyleKey[] = ['monet']
+/* [houmo] 「极简」重做成厚墨/轻墨风后放出来，与「原生」并列可选 */
+const styles: UiStyleKey[] = ['classic', 'monet']
 const monetSources = Object.keys(MONET_SOURCE_LABELS) as MonetSource[]
 const columns = [2, 3, 4]
 
@@ -225,7 +226,7 @@ onMounted(syncApplied)
             </button>
           </div>
           <p class="hint hint--tight">
-            「极简」与「液态玻璃（开发中）」暂时收起，代码都在；恢复默认设置会回到极简。
+            极简＝纯白纸面、细线分层；原生＝按系统壁纸取色（Material You）。液态玻璃暂时收起，代码还在。
           </p>
 
           <!-- 液态玻璃专属：通透度滑条（参考 Kyant0/AndroidLiquidGlass 的
@@ -696,7 +697,7 @@ onMounted(syncApplied)
 /* ---- UI 风格三选一 ---- */
 .styles {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(2, 1fr);
   gap: 10px;
   margin-top: 14px;
 }

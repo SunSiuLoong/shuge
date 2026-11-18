@@ -274,7 +274,7 @@ export const UI_STYLE_LABELS: Record<UiStyleKey, string> = {
 }
 
 export const UI_STYLE_NOTES: Record<UiStyleKey, string> = {
-  classic: '纸面简洁：素底、细线、不打扰',
+  classic: '纯白纸面、细线分层，只有一处蓝色点睛',
   monet: 'MD3 动态取色，跟系统壁纸走（谷歌 Material You 那套）',
   glass: '半透明磨砂，浮层像一片玻璃',
 }
