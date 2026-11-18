@@ -43,14 +43,16 @@ const reconcile = async (): Promise<void> => {
  */
 const runAutoImport = async (): Promise<void> => {
   const r = await autoImportFromFolder()
-  if (!r || !r.added) return
+  if (!r || (!r.added && !r.failed)) return
   const page = route.value.name
   if (page !== 'shelf' && page !== 'settings') return
-  notify(
-    r.failed
+  // 全失败也要说一声：多半是原文件坏了 / 授权失效，用户得知道去重扫
+  const msg = r.added
+    ? r.failed
       ? `已自动导入 ${r.added} 本，${r.failed} 本失败`
-      : `已自动导入 ${r.added} 本新书`,
-  )
+      : `已自动导入 ${r.added} 本新书`
+    : `${r.failed} 本自动导入失败，可到设置里重扫`
+  notify(msg)
 }
 
 onMounted(() => {

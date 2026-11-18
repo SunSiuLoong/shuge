@@ -2,6 +2,7 @@ import { db } from '../db'
 import { settings } from '../settings'
 import { isNative } from '../native'
 import { importItems } from '../importer/importer'
+import type { ImportResult } from '../importer/importer'
 import { readRefFileNative, scanNativeFolder, forgetNativeFolder, hasNativeFolder } from './refs'
 import type { ScannedFile } from './refs'
 
@@ -79,6 +80,8 @@ export interface ImportSummary {
   added: number
   duplicate: number
   failed: number
+  /** 逐本明细：导入结果弹窗要按书名和原因列失败项 */
+  results: ImportResult[]
 }
 
 /**
@@ -87,22 +90,30 @@ export interface ImportSummary {
  * 而且逐本走能让书架的 liveQuery 边导边刷新。
  */
 export const importScanned = async (files: ScannedFile[]): Promise<ImportSummary> => {
-  const out: ImportSummary = { added: 0, duplicate: 0, failed: 0 }
+  const out: ImportSummary = { added: 0, duplicate: 0, failed: 0, results: [] }
   for (const f of files) {
     if (f.size > MAX_BYTES) {
       out.failed += 1
+      // 超限的书没进 importItems，明细行自己补一条，弹窗里才说得清是哪本
+      out.results.push({ name: f.name, status: 'failed', reason: '文件超过 300MB，已跳过' })
       continue
     }
     try {
       const file = await readRefFileNative(f.uri, f.name)
       const results = await importItems([{ file, ref: { refUri: f.uri } }])
       for (const r of results) {
+        out.results.push(r)
         if (r.status === 'added') out.added += 1
         else if (r.status === 'duplicate') out.duplicate += 1
         else out.failed += 1
       }
-    } catch {
+    } catch (e) {
       out.failed += 1
+      out.results.push({
+        name: f.name,
+        status: 'failed',
+        reason: e instanceof Error ? e.message : '读取原文件失败',
+      })
     }
   }
   return out
