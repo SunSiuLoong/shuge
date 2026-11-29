@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import type { Book } from '../types'
 import { coverUrlOf } from './useCoverUrl'
 import { settings } from '../settings'
+import MarqueeText from './MarqueeText.vue'
 
 const props = withDefaults(
   defineProps<{
@@ -141,9 +142,10 @@ const moreTags = computed(() => Math.max(0, (props.book.tags?.length ?? 0) - 2))
     </div>
 
     <div class="card__body">
-      <p class="card__title">{{ book.title }}</p>
-      <!-- 作者单独一行，不再和百分比挤在一起 -->
-      <p class="card__author">{{ book.author }}</p>
+      <!-- [shuge] 书名/作者各占一行，溢出走跑马灯（MarqueeText 内置
+           视口检测 + 书架滚动暂停 + 2 秒延迟起滚，性能约束都收在里面） -->
+      <p class="card__title"><MarqueeText :text="book.title" /></p>
+      <p class="card__author"><MarqueeText :text="book.author" /></p>
       <!-- 固定高度的标签行：没标签显示「未分类」，同一排卡片高度一致。
            设置里关掉「书卡标签」后整行不渲染 -->
       <p v-if="settings.showCardTags" class="card__tags">
@@ -217,7 +219,6 @@ const moreTags = computed(() => Math.max(0, (props.book.tags?.length ?? 0) - 2))
 .card--list .card__title {
   height: auto;
   font-size: 14.5px;
-  -webkit-line-clamp: 1;
 }
 
 .card--list .card__author {
@@ -389,24 +390,20 @@ const moreTags = computed(() => Math.max(0, (props.book.tags?.length ?? 0) - 2))
   font-size: 13px;
   line-height: 1.4;
   font-weight: 500;
-  /* [shuge] 恢复固定两行高：自适应高度会让一行书名和两行书名的卡片
-     高矮不一，网格行高被最高的那张撑开，整排卡片又大又乱
-     （参考 readest：网格卡片全部同形，书名区永远占两行）。
-     超过两行仍用 line-clamp 截断 */
-  height: 2.8em;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
+  /* [shuge] 书名一行高（原先固定两行 + line-clamp）：一行恒定高度，
+     网格整排依然同高，卡片整体变矮、一屏能多露出半张卡。
+     溢出滚动交给 MarqueeText，这里只负责压行高 */
+  height: 1.4em;
   overflow: hidden;
 }
 
 .card__author {
   margin: 3px 0 0;
   font-size: 11.5px;
+  line-height: 1.4;
   color: var(--text-2);
+  height: 1.4em;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .card__progrow {
