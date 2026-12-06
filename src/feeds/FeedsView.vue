@@ -180,6 +180,8 @@ const aiOpen = ref(false)
 const aiUrl = ref('')
 const aiBusy = ref(false)
 const aiMsg = ref('')
+/** AI 生成时是否标记为源仓库（文章流里列出订阅源链接，点击触发导入） */
+const aiAsRepo = ref(false)
 
 const runAi = async (): Promise<void> => {
   const url = aiUrl.value.trim()
@@ -202,6 +204,7 @@ const runAi = async (): Promise<void> => {
       sourceUrl: url,
       homeUrl: url,
       rules: r.rules,
+      kind: aiAsRepo.value ? 'repo' : 'normal',
       health: 'healthy',
       healthMessage: `AI 生成 · 命中 ${r.hit ?? 0} 条`,
       lastCheckAt: Date.now(),
@@ -215,6 +218,7 @@ const runAi = async (): Promise<void> => {
     aiOpen.value = false
     aiUrl.value = ''
     aiMsg.value = ''
+    aiAsRepo.value = false
   } catch (e) {
     aiMsg.value = e instanceof Error ? e.message : '生成失败'
   } finally {
@@ -307,6 +311,17 @@ const confirmDelete = async (): Promise<void> => {
 /* ---- 文章阅读 ---- */
 const reading = ref<FeedItem | null>(null)
 const openItem = async (it: FeedItem): Promise<void> => {
+  // 源仓库：点击订阅源链接 → 拉起在线导入（不打开文章）
+  if (current.value?.kind === 'repo') {
+    if (it.link && /^https?:\/\//i.test(it.link)) {
+      urlInput.value = it.link
+      urlOpen.value = true
+      urlMsg.value = ''
+    } else {
+      msg.value = '这条没抓到订阅源链接'
+    }
+    return
+  }
   reading.value = it
   if (it.id && !it.read) {
     await markItemRead(it.id)
@@ -404,8 +419,11 @@ const back = (): void => {
       </header>
 
       <div class="scroll-y feeds__scroll">
+        <div v-if="current.kind === 'repo'" class="repo-hint">
+          📚 这是源仓库，点击列表里的订阅源链接可一键导入
+        </div>
         <div v-if="!items.length" class="feeds__empty">
-          <p>还没有文章</p>
+          <p>还没有{{ current.kind === 'repo' ? '订阅源链接' : '文章' }}</p>
           <button class="btn" type="button" @click="pullOne(current)">
             <RefreshCw :size="16" :stroke-width="1.8" /> 拉取
           </button>
@@ -414,18 +432,22 @@ const back = (): void => {
           v-for="it in items"
           :key="it.id"
           class="fitem"
-          :class="{ 'is-read': it.read }"
+          :class="{ 'is-read': it.read, 'is-repo': current.kind === 'repo' }"
           @click="openItem(it)"
         >
           <div class="fitem__main">
             <h3 class="fitem__title">{{ it.title }}</h3>
             <p v-if="it.summary" class="fitem__summary">{{ it.summary }}</p>
             <p class="fitem__meta">
-              <span v-if="it.publishedAt">{{ new Date(it.publishedAt).toLocaleDateString() }}</span>
-              <span v-if="!it.read" class="fitem__unread">未读</span>
+              <span v-if="current.kind === 'repo'" class="fitem__repo-tag">订阅源</span>
+              <span v-else-if="it.publishedAt">{{ new Date(it.publishedAt).toLocaleDateString() }}</span>
+              <span v-if="current.kind !== 'repo' && !it.read" class="fitem__unread">未读</span>
             </p>
           </div>
-          <img v-if="it.coverUrl" class="fitem__thumb" :src="it.coverUrl" alt="" loading="lazy" />
+          <button v-if="current.kind === 'repo'" class="fitem__import-btn" type="button" @click.stop="openItem(it)">
+            <Plus :size="14" :stroke-width="2" /> 导入
+          </button>
+          <img v-else-if="it.coverUrl" class="fitem__thumb" :src="it.coverUrl" alt="" loading="lazy" />
         </article>
       </div>
     </template>
@@ -508,11 +530,15 @@ const back = (): void => {
             输入文章列表页网址，AI 分析结构生成规则并实测。{{ aiConfigured() ? '' : '（未配置 AI，先到「我的—AI 设置」填端点/key/模型）' }}
           </p>
           <input v-model="aiUrl" class="sheet__input" type="url" placeholder="https://example.com/news" />
+          <label class="sheet__check">
+            <input v-model="aiAsRepo" type="checkbox" />
+            <span>作为源仓库添加（文章流里列出订阅源链接，点击可导入）</span>
+          </label>
           <p v-if="aiMsg" class="sheet__msg">{{ aiMsg }}</p>
           <button class="btn btn--primary" type="button" :disabled="aiBusy || !aiUrl.trim()" @click="runAi">
             {{ aiBusy ? '生成中…' : '生成' }}
           </button>
-          <button class="sheet__opt sheet__opt--ghost" type="button" @click="aiOpen = false">取消</button>
+          <button class="sheet__opt sheet__opt--ghost" type="button" @click="aiOpen = false; aiAsRepo = false">取消</button>
         </div>
       </div>
     </Transition>
@@ -687,6 +713,36 @@ const back = (): void => {
 }
 
 /* 文章流 */
+.repo-hint {
+  margin: 0 0 12px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text-2);
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+}
+.fitem__repo-tag {
+  color: var(--accent);
+  font-weight: 600;
+}
+.fitem__import-btn {
+  flex: none;
+  align-self: center;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 32px;
+  padding: 0 12px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  color: var(--on-accent);
+  background: var(--accent);
+}
+.fitem.is-repo .fitem__title {
+  font-size: 14.5px;
+}
 .fitem {
   display: flex;
   gap: 12px;
@@ -889,6 +945,20 @@ const back = (): void => {
   margin: 4px 0;
   font-size: 12px;
   color: var(--text-2);
+}
+.sheet__check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 0 8px;
+  font-size: 12.5px;
+  color: var(--text-2);
+  cursor: pointer;
+}
+.sheet__check input {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
 }
 .hidden {
   display: none;

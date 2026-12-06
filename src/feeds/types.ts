@@ -48,6 +48,8 @@ export interface Feed {
   /** 分组名，空 = 未分组 */
   group?: string
   rules: FeedRules
+  /** 源类型：normal=普通订阅源；repo=源仓库（文章流里列出其他订阅源链接，点击触发导入） */
+  kind?: 'normal' | 'repo'
   /** 健康状态 */
   health: FeedHealth
   /** 人话说明，给用户看（健康检查写入） */
