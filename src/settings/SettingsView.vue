@@ -7,11 +7,14 @@ import {
   settings,
   MONET_SOURCE_LABELS,
   MONET_SOURCE_NOTES,
+  MONET_CHROMA_LABELS,
+  MONET_CHROMA_NOTES,
   SCHEME_LABELS,
   THEME_LABELS,
   UI_STYLE_LABELS,
   UI_STYLE_NOTES,
   resetSettings,
+  type MonetChroma,
   type MonetSource,
   type SchemeKey,
   type ThemeKey,
@@ -25,6 +28,8 @@ import SyncSection from './SyncSection.vue'
 import MetaSection from './MetaSection.vue'
 import AboutSection from './AboutSection.vue'
 import CommunitySection from '../community/CommunitySection.vue'
+import { feedEnabled, feedRelay } from '../feeds/store'
+import { aiConfig, aiConfigured } from '../feeds/ai'
 import { useSwipe } from '../ui/swipe'
 import { isNative } from '../native'
 import { formatBytes } from '../storage/opfs'
@@ -104,30 +109,38 @@ const importPicked = async (): Promise<void> => {
 }
 
 /** 设置页二级分类。第一层只列这些名字，点进去才展开该类的参数 */
-const SECTIONS = [
-  { key: 'theme', no: '01', label: '主题' },
-  { key: 'shelf', no: '02', label: '书架' },
-  { key: 'sync', no: '03', label: '同步' },
-  { key: 'meta', no: '04', label: '标签、评分与评论' },
-  { key: 'community', no: '05', label: '社区' },
-  { key: 'about', no: '06', label: '关于' },
-] as const
+const SECTIONS = computed(() => {
+  const base = [
+    { key: 'theme', no: '01', label: '主题' },
+    { key: 'shelf', no: '02', label: '书架' },
+    { key: 'sync', no: '03', label: '同步' },
+    { key: 'meta', no: '04', label: '标签、评分与评论' },
+    { key: 'community', no: '05', label: '社区' },
+    { key: 'about', no: '06', label: '关于' },
+  ]
+  // 订阅源开着才出现 AI 设置（AI 生成订阅源要用）
+  if (feedEnabled.value) {
+    base.splice(5, 0, { key: 'ai', no: '06', label: 'AI 设置' })
+    return base.map((s, i) => ({ ...s, no: String(i + 1).padStart(2, '0') }))
+  }
+  return base
+})
 
-type SectionKey = (typeof SECTIONS)[number]['key']
+type SectionKey = 'theme' | 'shelf' | 'sync' | 'meta' | 'community' | 'about' | 'ai'
 
 /** 当前打开的分类；null 表示停在分类列表。分类放在路由里，
    这样标题栏返回键和系统返回都能一级一级退 */
 const section = computed<SectionKey | null>(() => {
   if (route.value.name !== 'settings') return null
   const key = route.value.section
-  return SECTIONS.some((s) => s.key === key) ? (key as SectionKey) : null
+  return SECTIONS.value.some((s) => s.key === key) ? (key as SectionKey) : null
 })
 
 const sectionLabel = computed(
-  () => SECTIONS.find((s) => s.key === section.value)?.label ?? '',
+  () => SECTIONS.value.find((s) => s.key === section.value)?.label ?? '',
 )
 
-const open = (key: SectionKey): void => navigate(`/settings/${key}`)
+const open = (key: string): void => navigate(`/settings/${key}`)
 
 const scrollEl = ref<HTMLElement | null>(null)
 
@@ -143,11 +156,11 @@ const resetScroll = (): void => scrollEl.value?.scrollTo({ top: 0 })
 
 const themes = Object.keys(THEME_LABELS) as ThemeKey[]
 const schemes = Object.keys(SCHEME_LABELS) as SchemeKey[]
-/* [shuge] 外观只放出「原生」：极简（默认）与液态玻璃（开发中）在设置里收起，
-   代码与主题层全部保留，随时可以重新开放 */
-/* [houmo] 「极简」重做成厚墨/轻墨风后放出来，与「原生」并列可选 */
-const styles: UiStyleKey[] = ['classic', 'monet']
+/* [shuge] 三套外观全部放出：极简（厚墨/轻墨风）、原生（Material You Monet）、
+   液态玻璃（Lumi 风格）。三套共用同一套布局尺寸，只换配色/材质/圆角/阴影/字重 */
+const styles: UiStyleKey[] = ['classic', 'monet', 'glass']
 const monetSources = Object.keys(MONET_SOURCE_LABELS) as MonetSource[]
+const monetChromas = Object.keys(MONET_CHROMA_LABELS) as MonetChroma[]
 const columns = [2, 3, 4]
 
 /** 网页端没有动态色，这里如实说，不要让用户以为是 bug */
@@ -198,7 +211,7 @@ const syncApplied = (): void => {
   })
 }
 
-watch([() => settings.monetSource, () => settings.monetHex, appDark], syncApplied)
+watch([() => settings.monetSource, () => settings.monetHex, () => settings.monetChroma, appDark], syncApplied)
 
 /**
  * 右滑返回：二级 → 一级分类，一级 → 书架。
@@ -302,7 +315,7 @@ onMounted(syncApplied)
             </button>
           </div>
           <p class="hint hint--tight">
-            极简＝纯白纸面、细线分层；原生＝按系统壁纸取色（Material You）。液态玻璃暂时收起，代码还在。
+            三套外观都在：极简＝纯白纸面、细线分层；原生＝按系统壁纸取色（Material You）；液态玻璃＝半透明磨砂、浮层像玻璃。三套元素位置一致，只换质感。
           </p>
 
           <!-- 液态玻璃专属：通透度滑条（参考 Kyant0/AndroidLiquidGlass 的
@@ -380,6 +393,23 @@ onMounted(syncApplied)
           <p class="hint hint--tight">
             {{ settings.monetSource === 'system' ? systemNote : MONET_SOURCE_NOTES[settings.monetSource] }}
           </p>
+
+          <!-- [shuge] 色彩浓度：素雅 = 官方 TonalSpot 锁 chroma 36；鲜艳 = 跟取色源走 clamp[36,60]。
+               两档算法骨架一致，只差主色 chroma 跟不跟着种子走，切了立即生效便于对比。 -->
+          <p class="sub">色彩浓度</p>
+          <div class="chips">
+            <button
+              v-for="key in monetChromas"
+              :key="key"
+              type="button"
+              class="chip"
+              :class="{ 'is-active': settings.monetChroma === key }"
+              @click="settings.monetChroma = key"
+            >
+              {{ MONET_CHROMA_LABELS[key] }}
+            </button>
+          </div>
+          <p class="hint hint--tight">{{ MONET_CHROMA_NOTES[settings.monetChroma] }}</p>
 
           <div v-if="settings.monetSource === 'manual'" class="swatches">
             <button
@@ -627,7 +657,68 @@ onMounted(syncApplied)
         <CommunitySection />
       </template>
 
-      <!-- 06 关于 -->
+      <!-- 06 AI 设置（订阅源开着才有） -->
+      <template v-else-if="section === 'ai'">
+        <p class="lead">
+          配一个 OpenAI 兼容的对话接口，「贴网址生成订阅源」会调它分析页面结构。
+          地址与 key 只存本机，不上传。
+        </p>
+        <section class="card">
+          <div class="row row--col">
+            <span>接口地址（baseUrl）</span>
+            <input
+              v-model="aiConfig.baseUrl"
+              class="input"
+              type="url"
+              placeholder="https://api.openai.com/v1"
+              spellcheck="false"
+            />
+          </div>
+          <div class="row row--col">
+            <span>API Key</span>
+            <input
+              v-model="aiConfig.apiKey"
+              class="input"
+              type="password"
+              placeholder="sk-..."
+              spellcheck="false"
+              autocomplete="off"
+            />
+          </div>
+          <div class="row row--col">
+            <span>模型名</span>
+            <input
+              v-model="aiConfig.model"
+              class="input"
+              type="text"
+              placeholder="gpt-4o-mini / deepseek-chat / ..."
+              spellcheck="false"
+            />
+          </div>
+          <p class="hint hint--tight">
+            {{ aiConfigured() ? '已配置，可用「贴网址 AI 生成订阅源」。' : '三项填齐才能用 AI 生成。常见兼容端点：OpenAI、DeepSeek、Moonshot、通义、自建 OneAPI。' }}
+          </p>
+        </section>
+
+        <section class="card">
+          <div class="row row--col">
+            <span>浏览器端中继地址（可选）</span>
+            <input
+              v-model="feedRelay.value"
+              class="input"
+              type="url"
+              placeholder="http://127.0.0.1:8787"
+              spellcheck="false"
+            />
+          </div>
+          <p class="hint hint--tight">
+            只在网页版调试时用：浏览器直连第三方站会被 CORS 拦，填一个中继地址转发。
+            装成 App 用不到（走原生请求，不受 CORS 限制）。
+          </p>
+        </section>
+      </template>
+
+      <!-- 07 关于 -->
       <template v-else>
         <p class="lead">存储占用、版本与更新，以及项目和打赏入口。</p>
         <section class="card">
@@ -1175,6 +1266,38 @@ onMounted(syncApplied)
 .row--switch {
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
+}
+
+/* 竖排表单行：标题在上、输入框在下（AI 设置 / 中继地址用） */
+.row--col {
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  gap: 6px;
+  min-height: 0;
+  padding: 10px 0;
+  font-size: 13px;
+  color: var(--text-2);
+}
+
+.row--col + .row--col {
+  border-top: 1px solid var(--line);
+}
+
+.input {
+  min-height: 44px;
+  padding: 0 14px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 14px;
+  font-family: var(--font-mono, ui-monospace, monospace);
+}
+
+.input:focus {
+  outline: none;
+  border-color: var(--accent);
 }
 
 .row__value {

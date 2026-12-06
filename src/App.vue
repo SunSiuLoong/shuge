@@ -1,10 +1,13 @@
 <script setup lang="ts">
-import { onMounted, watch } from 'vue'
+import { onMounted, watch, computed } from 'vue'
 import { route } from './router'
 import ShelfView from './shelf/ShelfView.vue'
 import ReaderView from './reader/ReaderView.vue'
 import SettingsView from './settings/SettingsView.vue'
 import AboutView from './settings/AboutView.vue'
+import MineView from './settings/MineView.vue'
+import FeedsView from './feeds/FeedsView.vue'
+import TabBar from './ui/TabBar.vue'
 import { requestPersist, listBookFiles, deleteBookFile } from './storage/opfs'
 import { db, patchBook } from './db'
 import { applyUpdate, initPWA, needRefresh, offlineReady } from './pwa'
@@ -17,6 +20,17 @@ import { dismissBoot } from './ui/boot'
 
 // UI 风格（莫奈取色 / 液态玻璃）的副作用挂在这里，只在 App 挂载一次
 initUiStyle()
+
+/** 订阅源相关的三个视图共用 FeedsView（网格 / 文章流 / 管理） */
+const isFeedRoute = computed(
+  () => route.value.name === 'feeds' || route.value.name === 'feed' || route.value.name === 'feedManage',
+)
+
+/** 底部三页导航：只在书架 / 订阅源 / 我的 三个顶级页显示；
+ *  阅读页、设置页、关于页沉浸不显示 */
+const showTabBar = computed(() =>
+  ['shelf', 'feeds', 'feed', 'feedManage', 'mine'].includes(route.value.name),
+)
 
 /*
  * 启动画面收尾：书架数据一到就撤掉 #boot（见 index.html）。
@@ -81,15 +95,27 @@ onMounted(() => {
 </script>
 
 <template>
-  <!-- 书架 ⇄ 阅读页的转场：出去快（淡出），进来带一点缩放上浮，
-       参考 Lumi_Books 打开书时的容器过渡的简化版——不做封面形变，
-       但要有「进入另一层」的纵深而不是硬切 -->
-  <Transition name="page" mode="out-in">
-    <ShelfView v-if="route.name === 'shelf'" key="shelf" />
-    <ReaderView v-else-if="route.name === 'reader'" :key="`reader-${route.id}`" :book-id="route.id" />
-    <SettingsView v-else-if="route.name === 'settings'" key="settings" />
-    <AboutView v-else key="about" />
-  </Transition>
+  <!-- 顶级页 + 底部三页导航包进一个 flex 列：视图占 flex:1，tabbar 占 flex:none，
+       否则各视图 height:100% 会把 tabbar 顶出视口（真机已踩过）。
+       阅读页/设置页不显示 tabbar，此时 app-main 占满整屏，行为不变。 -->
+  <div class="app-shell">
+    <div class="app-main" :class="{ 'has-tabbar': showTabBar }">
+      <!-- 书架 ⇄ 阅读页的转场：出去快（淡出），进来带一点缩放上浮，
+           参考 Lumi_Books 打开书时的容器过渡的简化版——不做封面形变，
+           但要有「进入另一层」的纵深而不是硬切 -->
+      <Transition name="page" mode="out-in">
+        <ShelfView v-if="route.name === 'shelf'" key="shelf" />
+        <ReaderView v-else-if="route.name === 'reader'" :key="`reader-${route.id}`" :book-id="route.id" />
+        <FeedsView v-else-if="isFeedRoute" key="feeds" />
+        <MineView v-else-if="route.name === 'mine'" key="mine" />
+        <SettingsView v-else-if="route.name === 'settings'" key="settings" />
+        <AboutView v-else key="about" />
+      </Transition>
+    </div>
+
+    <!-- 底部三页导航：只在书架/订阅源/我的三个顶级页显示 -->
+    <TabBar v-if="showTabBar" />
+  </div>
 
   <Transition name="fade">
     <button v-if="needRefresh" class="sw-toast" type="button" @click="applyUpdate">
@@ -111,6 +137,35 @@ onMounted(() => {
 </template>
 
 <style scoped>
+/* 顶级页 + tabbar 的竖排容器：视图占满剩余空间，tabbar 固定在底部。
+   没有这个包裹时，各视图 height:100% 会把 tabbar 顶出屏幕（真机踩过）。 */
+.app-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.app-main {
+  flex: 1;
+  min-height: 0;
+  /* 转场的 out-in 模式要求子元素单根，这里就是各视图本身 */
+  display: flex;
+  flex-direction: column;
+  /* 贴底浮块（书架统计条/FAB/导入提示）的底部偏移：
+     有 tabbar 时让开一条 tabbar 的高度，没有则为 0。
+     各页 scoped 样式读这个变量，避免写死高度。 */
+  --tabbar-h: 0px;
+}
+
+.app-main.has-tabbar {
+  --tabbar-h: calc(54px + var(--safe-bottom));
+}
+
+.app-main > * {
+  flex: 1;
+  min-height: 0;
+}
+
 .sw-toast {
   position: fixed;
   left: 50%;

@@ -1,5 +1,6 @@
 import Dexie, { type Table } from 'dexie'
 import type { Book, Bookmark, Group, Progress, StoredFont } from '../types'
+import type { Feed, FeedItem } from '../feeds/types'
 
 /** 引用模式存的文件句柄（FileSystemFileHandle 可结构化克隆，Dexie 直接存） */
 export interface StoredHandle {
@@ -14,6 +15,8 @@ export class ReaderDB extends Dexie {
   groups!: Table<Group, number>
   fonts!: Table<StoredFont, string>
   handles!: Table<StoredHandle, string>
+  feeds!: Table<Feed, number>
+  feedItems!: Table<FeedItem, number>
 
   constructor() {
     super('shuge-reader')
@@ -39,6 +42,17 @@ export class ReaderDB extends Dexie {
       groups: '++id, name, order',
       fonts: '&id, addedAt',
       handles: '&id',
+    })
+    // v4：订阅源（feed）与文章（feedItems）。文章按 feedId 查、按 guid 去重
+    this.version(4).stores({
+      books: '++id, title, author, addedAt, lastOpenedAt, fingerprint, *tags, rating',
+      progress: '++id, &bookId, updatedAt',
+      bookmarks: '++id, bookId, [bookId+cfi], createdAt',
+      groups: '++id, name, order',
+      fonts: '&id, addedAt',
+      handles: '&id',
+      feeds: '++id, name, sourceUrl, group, health, enabled, lastCheckAt',
+      feedItems: '++id, feedId, guid, [feedId+guid], publishedAt, read',
     })
   }
 }

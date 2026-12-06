@@ -444,6 +444,38 @@ export const handler = async (request) => {
     }
   }
 
+  // 订阅源反代：/api/rss/?to=<目标 url>
+  // 说明：第三方站大多没有 CORS 头，浏览器里 fetch 会被拦，只能由中继转发。
+  // APK 走 Capacitor 原生 HTTP，不经过这里；这个端点只服务网页端调试。
+  // 只放通 https，避免被当成开放代理去打内网 / 明文站点。
+  if (pathname === '/api/rss/') {
+    const target = url.searchParams.get('to')
+    if (!target) return json({ error: 'missing ?to=' }, 400)
+    let host = ''
+    try {
+      host = new URL(target).hostname
+    } catch {
+      return json({ error: 'bad target' }, 400)
+    }
+    if (!target.startsWith('https://')) {
+      return json({ error: 'target not allowed', host }, 403)
+    }
+    try {
+      const upstream = await fetch(target, {
+        headers: { 'user-agent': UA, accept: 'text/html,application/xhtml+xml,*/*' },
+        signal: AbortSignal.timeout(20000),
+      })
+      // 原样透传正文与状态码，charset 交给前端按 Content-Type / meta 解
+      const buf = await upstream.arrayBuffer()
+      const out = new Headers(CORS)
+      const ct = upstream.headers.get('content-type')
+      if (ct) out.set('content-type', ct)
+      return new Response(buf, { status: upstream.status, headers: out })
+    } catch (e) {
+      return json({ error: e instanceof Error ? e.message : String(e) }, 502)
+    }
+  }
+
   // WebDAV 反代：/api/dav/<base64 目标路径>，需要前端带 Authorization 透传
   // 说明：坚果云 WebDAV 没有 CORS 头，浏览器无法直连，只能由中继转发。
   if (pathname.startsWith('/api/dav/')) {

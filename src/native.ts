@@ -70,6 +70,15 @@ export const initNative = async (): Promise<void> => {
         navigate('/settings')
         return
       }
+      // [shuge] 订阅源：文章流/管理页 → 网格 → 我的（或书架）
+      if (route.value.name === 'feed' || route.value.name === 'feedManage') {
+        navigate('/feeds')
+        return
+      }
+      if (route.value.name === 'feeds' || route.value.name === 'mine') {
+        navigate('/')
+        return
+      }
       if (route.value.name !== 'shelf') {
         navigate('/')
         return

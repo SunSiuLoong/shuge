@@ -1,0 +1,898 @@
+<script setup lang="ts">
+import { computed, onMounted, ref, watch } from 'vue'
+import {
+  ArrowLeft, Check, Globe, Import, Plus, RefreshCw,
+  Search, Settings2, Sparkles, Trash2, ShieldAlert,
+} from 'lucide-vue-next'
+import { navigate, route } from '../router'
+import {
+  feedRelay, listFeeds, listItems, getFeed, addFeed, deleteFeed,
+  fetchFeed, fetchAllFeeds, markAllRead, markItemRead,
+} from './store'
+import { checkHealth, checkAllFeeds, isStaleCheck } from './health'
+import { generateFromUrl, aiConfigured } from './ai'
+import { initialOf } from './parse'
+import type { Feed, FeedItem, FeedHealth } from './types'
+import { useSwipe } from '../ui/swipe'
+import ConfirmDialog from '../ui/ConfirmDialog.vue'
+
+/**
+ * 订阅源三视图合一（用路由区分，返回键/右滑一级级退）：
+ *   feeds      → 图标网格
+ *   feed/:id   → 某个源的文章流（优化阅读）
+ *   feedManage → 管理页（导入 / AI 生成 / 全部检查 / 源清单）
+ */
+
+const feeds = ref<Feed[]>([])
+const items = ref<FeedItem[]>([])
+const current = ref<Feed | null>(null)
+const loadingFeeds = ref(true)
+const busy = ref(false)
+const msg = ref('')
+
+/* ---- 健康状态呈现 ---- */
+const HEALTH_DOT: Record<FeedHealth, string> = {
+  healthy: 'var(--ok, #3a9e5c)',
+  degraded: '#d99a1e',
+  stale: '#e07b39',
+  unreachable: 'var(--text-3)',
+  blocked: 'var(--text-3)',
+  gone: '#c0483c',
+  error: '#c0483c',
+  unknown: 'transparent',
+}
+
+const healthLabel = (f: Feed): string => {
+  if (!f.lastCheckAt) return '未验证'
+  const d = new Date(f.lastCheckAt)
+  const p = (n: number): string => String(n).padStart(2, '0')
+  const t = `${p(d.getMonth() + 1)}-${p(d.getDate())}`
+  if (isStaleCheck(f.lastCheckAt)) return `${t} 未验证`
+  return f.healthMessage || f.health
+}
+
+/* ---- 加载 ---- */
+const refreshFeeds = async (): Promise<void> => {
+  feeds.value = await listFeeds()
+  loadingFeeds.value = false
+}
+
+const loadCurrent = async (id: number): Promise<void> => {
+  current.value = (await getFeed(id)) ?? null
+  items.value = current.value ? await listItems(id) : []
+}
+
+onMounted(async () => {
+  await refreshFeeds()
+  if (route.value.name === 'feed') await loadCurrent(route.value.id)
+})
+
+watch(route, async (r) => {
+  if (r.name === 'feeds') await refreshFeeds()
+  else if (r.name === 'feed') await loadCurrent(r.id)
+})
+
+/* ---- 网格分组 ---- */
+const grouped = computed(() => {
+  const groups = new Map<string, Feed[]>()
+  for (const f of feeds.value) {
+    const g = f.group || '未分组'
+    if (!groups.has(g)) groups.set(g, [])
+    groups.get(g)!.push(f)
+  }
+  return Array.from(groups.entries())
+})
+
+const openFeed = (f: Feed): void => navigate(`/feeds/${f.id}`)
+
+/* ---- 添加 / 导入 ---- */
+const addOpen = ref(false)
+const importInput = ref<HTMLInputElement | null>(null)
+
+const onImportFile = async (e: Event): Promise<void> => {
+  const input = e.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file) return
+  busy.value = true
+  msg.value = ''
+  try {
+    const text = await file.text()
+    const added = await importFeedsJson(text)
+    msg.value = `导入 ${added} 个源`
+    addOpen.value = false
+  } catch (err) {
+    msg.value = err instanceof Error ? err.message : '导入失败'
+  } finally {
+    busy.value = false
+  }
+}
+
+/** 解析 legado / 书阁格式的订阅源 JSON（数组，兼容 {rssSources:[...]} 包裹） */
+const importFeedsJson = async (text: string): Promise<number> => {
+  const data = JSON.parse(text) as unknown
+  const arr: unknown[] = Array.isArray(data)
+    ? data
+    : Array.isArray((data as { rssSources?: unknown[] })?.rssSources)
+      ? (data as { rssSources: unknown[] }).rssSources
+      : []
+  if (!arr.length) throw new Error('文件里没找到订阅源数组')
+  let added = 0
+  for (const raw of arr) {
+    const r = raw as Record<string, unknown>
+    const sourceUrl = String(r.sourceUrl ?? r.url ?? '').trim()
+    const list = String(
+      r.ruleArticles ?? (r.rules as Record<string, unknown>)?.list ?? '',
+    ).trim()
+    if (!sourceUrl || !list) continue
+    const rules = {
+      list,
+      title: String(r.ruleTitle ?? (r.rules as Record<string, unknown>)?.title ?? 'tag.a@text'),
+      link: String(r.ruleLink ?? (r.rules as Record<string, unknown>)?.link ?? 'tag.a@href'),
+      summary: optStr(r.ruleSummary ?? (r.rules as Record<string, unknown>)?.summary),
+      content: optStr(r.ruleContent ?? (r.rules as Record<string, unknown>)?.content),
+      published: optStr(r.rulePublished ?? (r.rules as Record<string, unknown>)?.published),
+      cover: optStr(r.ruleCover ?? (r.rules as Record<string, unknown>)?.cover),
+    }
+    await addFeed({
+      name: String(r.name ?? r.title ?? sourceUrl).trim(),
+      sourceUrl,
+      homeUrl: optStr(r.homeUrl) || sourceUrl,
+      iconUrl: optStr(r.iconUrl ?? r.logoUrl),
+      charset: optStr(r.charset),
+      group: optStr(r.group) || undefined,
+      rules,
+      health: 'unknown',
+      lastCheckAt: 0,
+      lastOkAt: 0,
+      itemCount: 0,
+      enabled: r.enabled !== false,
+      origin: 'import',
+      createdAt: Date.now(),
+    })
+    added += 1
+  }
+  await refreshFeeds()
+  return added
+}
+
+const optStr = (v: unknown): string | undefined => {
+  const s = String(v ?? '').trim()
+  return s || undefined
+}
+
+/** 贴网址 → AI 生成 */
+const aiOpen = ref(false)
+const aiUrl = ref('')
+const aiBusy = ref(false)
+const aiMsg = ref('')
+
+const runAi = async (): Promise<void> => {
+  const url = aiUrl.value.trim()
+  if (!url) return
+  if (!aiConfigured()) {
+    aiMsg.value = '先到「我的—AI 设置」里配置端点、key 和模型'
+    return
+  }
+  aiBusy.value = true
+  aiMsg.value = '抓取页面…'
+  try {
+    const r = await generateFromUrl(url, feedRelay.value)
+    if (!r.ok || !r.rules) {
+      aiMsg.value = r.message
+      return
+    }
+    aiMsg.value = '校验通过，入库…'
+    await addFeed({
+      name: r.title || url,
+      sourceUrl: url,
+      homeUrl: url,
+      rules: r.rules,
+      health: 'healthy',
+      healthMessage: `AI 生成 · 命中 ${r.hit ?? 0} 条`,
+      lastCheckAt: Date.now(),
+      lastOkAt: Date.now(),
+      itemCount: r.hit ?? 0,
+      enabled: true,
+      origin: 'ai',
+      createdAt: Date.now(),
+    })
+    await refreshFeeds()
+    aiOpen.value = false
+    aiUrl.value = ''
+    aiMsg.value = ''
+  } catch (e) {
+    aiMsg.value = e instanceof Error ? e.message : '生成失败'
+  } finally {
+    aiBusy.value = false
+  }
+}
+
+/* ---- 拉取 / 检查 ---- */
+const pullAll = async (): Promise<void> => {
+  if (busy.value) return
+  busy.value = true
+  msg.value = ''
+  let added = 0
+  const enabled = feeds.value.filter((f) => f.enabled)
+  await fetchAllFeeds(enabled, (done, total, feed) => {
+    msg.value = `拉取中 ${done}/${total} · ${feed.name}`
+  }).then((rs) => {
+    added = rs.reduce((s, r) => s + r.added, 0)
+  })
+  msg.value = `拉取完成，新增 ${added} 篇`
+  busy.value = false
+}
+
+const checkAll = async (): Promise<void> => {
+  if (busy.value) return
+  busy.value = true
+  msg.value = ''
+  await checkAllFeeds(feeds.value, feedRelay.value, () => void refreshFeeds())
+  msg.value = '检查完成'
+  busy.value = false
+}
+
+const pullOne = async (f: Feed): Promise<void> => {
+  const r = await fetchFeed(f, feedRelay.value)
+  msg.value = r.ok ? `${f.name}：新增 ${r.added} 篇` : `${f.name}：${r.error ?? '拉取失败'}`
+  await refreshFeeds()
+}
+
+const checkOne = async (f: Feed): Promise<void> => {
+  await checkHealth(f, feedRelay.value)
+  await refreshFeeds()
+}
+
+/* ---- 删除 ---- */
+const delTarget = ref<Feed | null>(null)
+const confirmDelete = async (): Promise<void> => {
+  if (!delTarget.value?.id) return
+  await deleteFeed(delTarget.value.id)
+  delTarget.value = null
+  await refreshFeeds()
+}
+
+/* ---- 文章阅读 ---- */
+const reading = ref<FeedItem | null>(null)
+const openItem = async (it: FeedItem): Promise<void> => {
+  reading.value = it
+  if (it.id && !it.read) {
+    await markItemRead(it.id)
+    it.read = true
+  }
+}
+
+const markRead = async (): Promise<void> => {
+  if (!current.value?.id) return
+  await markAllRead(current.value.id)
+  items.value = await listItems(current.value.id)
+}
+
+/* ---- 右滑返回（详情/管理 → 网格，文章 → 流） ---- */
+const viewEl = ref<HTMLElement | null>(null)
+useSwipe(viewEl, (dir) => {
+  if (dir !== -1) return
+  back()
+}, { distance: 64, dominance: 1.2, ignore: 'input, textarea, select, [data-noswipe]' })
+
+const back = (): void => {
+  if (reading.value) { reading.value = null; return }
+  if (route.value.name === 'feed' || route.value.name === 'feedManage') navigate('/feeds')
+  else navigate('/mine')
+}
+</script>
+
+<template>
+  <div ref="viewEl" class="feeds">
+    <!-- ① 图标网格 -->
+    <template v-if="route.name === 'feeds'">
+      <header class="topbar">
+        <h1 class="topbar__title">订阅源</h1>
+        <div class="topbar__tools">
+          <button class="tools__btn" type="button" aria-label="搜索" @click="msg = '搜索待实现'">
+            <Search :size="18" :stroke-width="1.7" />
+          </button>
+          <button class="tools__btn" type="button" aria-label="管理" @click="navigate('/feeds/manage')">
+            <Settings2 :size="18" :stroke-width="1.7" />
+          </button>
+        </div>
+      </header>
+
+      <div class="scroll-y feeds__scroll">
+        <div v-if="loadingFeeds" class="feeds__empty">加载中…</div>
+        <div v-else-if="!feeds.length" class="feeds__empty">
+          <p>还没有订阅源</p>
+          <button class="btn btn--primary" type="button" @click="addOpen = true">
+            <Plus :size="16" :stroke-width="2" /> 添加订阅源
+          </button>
+        </div>
+
+        <div v-for="[g, list] in grouped" :key="g" class="fgroup">
+          <p class="fgroup__name">{{ g }}</p>
+          <div class="fgrid">
+            <button
+              v-for="f in list"
+              :key="f.id"
+              class="fcell"
+              type="button"
+              @click="openFeed(f)"
+              @contextmenu.prevent="checkOne(f)"
+            >
+              <span class="fcell__icon">
+                <img v-if="f.iconUrl" :src="f.iconUrl" alt="" @error="($event.target as HTMLImageElement).style.display = 'none'" />
+                <span v-else class="fcell__initial">{{ initialOf(f.name) }}</span>
+                <i class="fcell__dot" :style="{ background: HEALTH_DOT[f.health] }" />
+              </span>
+              <span class="fcell__name">{{ f.name }}</span>
+            </button>
+            <button class="fcell fcell--add" type="button" @click="addOpen = true">
+              <span class="fcell__icon fcell__icon--add"><Plus :size="22" :stroke-width="1.8" /></span>
+              <span class="fcell__name">添加</span>
+            </button>
+          </div>
+        </div>
+
+        <p v-if="msg" class="feeds__msg">{{ msg }}</p>
+      </div>
+    </template>
+
+    <!-- ② 某个源的文章流 -->
+    <template v-else-if="route.name === 'feed' && current">
+      <header class="topbar">
+        <button class="icon-btn" type="button" aria-label="返回" @click="navigate('/feeds')">
+          <ArrowLeft :size="20" :stroke-width="1.7" />
+        </button>
+        <h1 class="topbar__title">{{ current.name }}</h1>
+        <button class="icon-btn" type="button" aria-label="全部已读" @click="markRead">
+          <Check :size="18" :stroke-width="1.7" />
+        </button>
+        <button class="icon-btn" type="button" aria-label="刷新" @click="pullOne(current)">
+          <RefreshCw :size="18" :stroke-width="1.7" />
+        </button>
+      </header>
+
+      <div class="scroll-y feeds__scroll">
+        <div v-if="!items.length" class="feeds__empty">
+          <p>还没有文章</p>
+          <button class="btn" type="button" @click="pullOne(current)">
+            <RefreshCw :size="16" :stroke-width="1.8" /> 拉取
+          </button>
+        </div>
+        <article
+          v-for="it in items"
+          :key="it.id"
+          class="fitem"
+          :class="{ 'is-read': it.read }"
+          @click="openItem(it)"
+        >
+          <div class="fitem__main">
+            <h3 class="fitem__title">{{ it.title }}</h3>
+            <p v-if="it.summary" class="fitem__summary">{{ it.summary }}</p>
+            <p class="fitem__meta">
+              <span v-if="it.publishedAt">{{ new Date(it.publishedAt).toLocaleDateString() }}</span>
+              <span v-if="!it.read" class="fitem__unread">未读</span>
+            </p>
+          </div>
+          <img v-if="it.coverUrl" class="fitem__thumb" :src="it.coverUrl" alt="" loading="lazy" />
+        </article>
+      </div>
+    </template>
+
+    <!-- ③ 管理页 -->
+    <template v-else-if="route.name === 'feedManage'">
+      <header class="topbar">
+        <button class="icon-btn" type="button" aria-label="返回" @click="navigate('/feeds')">
+          <ArrowLeft :size="20" :stroke-width="1.7" />
+        </button>
+        <h1 class="topbar__title">订阅源管理</h1>
+      </header>
+
+      <div class="scroll-y feeds__scroll">
+        <section class="macts">
+          <button class="btn" type="button" @click="importInput?.click()">
+            <Import :size="16" :stroke-width="1.8" /> 导入
+          </button>
+          <button class="btn" type="button" @click="aiOpen = true">
+            <Sparkles :size="16" :stroke-width="1.8" /> AI 生成
+          </button>
+          <button class="btn" type="button" :disabled="busy" @click="checkAll">
+            <ShieldAlert :size="16" :stroke-width="1.8" /> 全部检查
+          </button>
+          <button class="btn btn--primary" type="button" :disabled="busy" @click="pullAll">
+            <RefreshCw :size="16" :stroke-width="1.8" /> 全部拉取
+          </button>
+        </section>
+
+        <p v-if="msg" class="feeds__msg">{{ msg }}</p>
+
+        <ul class="mlist">
+          <li v-for="f in feeds" :key="f.id" class="mrow">
+            <span class="mrow__icon">
+              <span v-if="!f.iconUrl" class="mrow__initial">{{ initialOf(f.name) }}</span>
+              <img v-else :src="f.iconUrl" alt="" />
+              <i class="mrow__dot" :style="{ background: HEALTH_DOT[f.health] }" />
+            </span>
+            <div class="mrow__main">
+              <p class="mrow__name">{{ f.name }}</p>
+              <p class="mrow__health">{{ healthLabel(f) }}</p>
+            </div>
+            <button class="mrow__act" type="button" @click="checkOne(f)">检查</button>
+            <button class="mrow__act" type="button" @click="pullOne(f)">拉取</button>
+            <button class="mrow__act mrow__act--del" type="button" @click="delTarget = f">
+              <Trash2 :size="16" :stroke-width="1.7" />
+            </button>
+          </li>
+        </ul>
+      </div>
+    </template>
+
+    <input ref="importInput" class="hidden" type="file" accept=".json,application/json" @change="onImportFile" />
+
+    <!-- 添加面板 -->
+    <Transition name="fade">
+      <div v-if="addOpen" class="mask" @click="addOpen = false">
+        <div class="sheet" @click.stop>
+          <p class="sheet__title">添加订阅源</p>
+          <button class="sheet__opt" type="button" @click="importInput?.click()">
+            <Import :size="18" :stroke-width="1.8" /> 导入 JSON 文件
+          </button>
+          <button class="sheet__opt" type="button" @click="addOpen = false; aiOpen = true">
+            <Sparkles :size="18" :stroke-width="1.8" /> 贴网址 AI 生成
+          </button>
+          <button class="sheet__opt sheet__opt--ghost" type="button" @click="addOpen = false">取消</button>
+        </div>
+      </div>
+    </Transition>
+
+    <!-- AI 生成面板 -->
+    <Transition name="fade">
+      <div v-if="aiOpen" class="mask" @click="aiBusy || (aiOpen = false)">
+        <div class="sheet" @click.stop>
+          <p class="sheet__title">贴网址 AI 生成</p>
+          <p class="sheet__note">
+            输入文章列表页网址，AI 分析结构生成规则并实测。{{ aiConfigured() ? '' : '（未配置 AI，先到「我的—AI 设置」填端点/key/模型）' }}
+          </p>
+          <input v-model="aiUrl" class="sheet__input" type="url" placeholder="https://example.com/news" />
+          <p v-if="aiMsg" class="sheet__msg">{{ aiMsg }}</p>
+          <button class="btn btn--primary" type="button" :disabled="aiBusy || !aiUrl.trim()" @click="runAi">
+            {{ aiBusy ? '生成中…' : '生成' }}
+          </button>
+          <button class="sheet__opt sheet__opt--ghost" type="button" @click="aiOpen = false">取消</button>
+        </div>
+      </div>
+    </Transition>
+
+    <!-- 删除确认 -->
+    <ConfirmDialog
+      v-if="delTarget"
+      title="删除订阅源"
+      :message="`确定删除「${delTarget.name}」？其文章一并删除。`"
+      confirm-text="删除"
+      danger
+      @close="delTarget = null"
+      @confirm="confirmDelete"
+    />
+
+    <!-- 文章阅读浮层 -->
+    <Transition name="page">
+      <div v-if="reading" class="reader">
+        <header class="topbar">
+          <button class="icon-btn" type="button" aria-label="返回" @click="reading = null">
+            <ArrowLeft :size="20" :stroke-width="1.7" />
+          </button>
+          <h1 class="topbar__title">{{ reading.title }}</h1>
+        </header>
+        <div class="scroll-y reader__body">
+          <p class="reader__meta">
+            {{ current?.name }}<span v-if="reading.publishedAt"> · {{ new Date(reading.publishedAt).toLocaleString() }}</span>
+          </p>
+          <div v-if="reading.content" class="reader__content" v-html="reading.content" />
+          <p v-else-if="reading.summary" class="reader__content">{{ reading.summary }}</p>
+          <p v-else class="reader__content">（没有正文，点下面看原文）</p>
+          <a v-if="reading.link" class="btn" :href="reading.link" target="_blank" rel="noopener">
+            <Globe :size="16" :stroke-width="1.8" /> 查看原文
+          </a>
+        </div>
+      </div>
+    </Transition>
+  </div>
+</template>
+
+<style scoped>
+.feeds {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+.feeds__scroll {
+  flex: 1;
+  padding: 4px 16px calc(24px + var(--safe-bottom));
+}
+.feeds__empty {
+  padding: 60px 20px;
+  text-align: center;
+  color: var(--text-3);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+}
+.feeds__msg {
+  margin: 12px 2px 0;
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+/* 网格 */
+.fgroup {
+  margin-bottom: 18px;
+}
+.fgroup__name {
+  margin: 0 0 10px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--text-2);
+}
+.fgrid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 14px 8px;
+}
+.fcell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  color: var(--text);
+}
+.fcell__icon {
+  position: relative;
+  width: 56px;
+  height: 56px;
+  border-radius: 14px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+.fcell__icon img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.fcell__initial {
+  font-family: var(--font-serif);
+  font-size: 24px;
+  font-weight: 600;
+  color: var(--accent);
+}
+.fcell__dot {
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 2px solid var(--bg);
+}
+.fcell__dot[style*='transparent'] {
+  border: 2px dashed var(--text-3);
+  background: transparent;
+}
+.fcell__name {
+  max-width: 100%;
+  font-size: 11.5px;
+  color: var(--text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fcell__icon--add {
+  color: var(--text-3);
+  background: transparent;
+  border-style: dashed;
+}
+.fcell--add .fcell__name {
+  color: var(--text-3);
+}
+
+/* 文章流 */
+.fitem {
+  display: flex;
+  gap: 12px;
+  padding: 14px 2px;
+  border-bottom: 1px solid var(--line);
+  cursor: pointer;
+}
+.fitem.is-read .fitem__title {
+  color: var(--text-3);
+  font-weight: 400;
+}
+.fitem__main {
+  flex: 1;
+  min-width: 0;
+}
+.fitem__title {
+  margin: 0 0 4px;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--text);
+}
+.fitem__summary {
+  margin: 0 0 6px;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--text-2);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.fitem__meta {
+  margin: 0;
+  display: flex;
+  gap: 10px;
+  font-size: 11px;
+  color: var(--text-3);
+}
+.fitem__unread {
+  color: var(--accent);
+  font-weight: 600;
+}
+.fitem__thumb {
+  flex: none;
+  width: 72px;
+  height: 72px;
+  border-radius: 8px;
+  object-fit: cover;
+  background: var(--surface-2);
+}
+
+/* 管理页 */
+.macts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+.mlist {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border-top: 1px solid var(--line);
+}
+.mrow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 2px;
+  border-bottom: 1px solid var(--line);
+}
+.mrow__icon {
+  position: relative;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border-radius: 9px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+.mrow__icon img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.mrow__initial {
+  font-family: var(--font-serif);
+  font-size: 16px;
+  color: var(--accent);
+}
+.mrow__dot {
+  position: absolute;
+  right: 2px;
+  bottom: 2px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  border: 1.5px solid var(--bg);
+}
+.mrow__main {
+  flex: 1;
+  min-width: 0;
+}
+.mrow__name {
+  margin: 0;
+  font-size: 13.5px;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mrow__health {
+  margin: 2px 0 0;
+  font-size: 11px;
+  color: var(--text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mrow__act {
+  flex: none;
+  min-height: 30px;
+  padding: 0 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.mrow__act--del {
+  color: var(--text-3);
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--line);
+  padding: 0 8px;
+}
+
+/* 浮层 */
+.mask {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: rgba(0, 0, 0, 0.32);
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+}
+.sheet {
+  width: 100%;
+  max-width: 520px;
+  padding: 16px 18px calc(20px + var(--safe-bottom));
+  border-radius: 22px 22px 0 0;
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.sheet__title {
+  margin: 0 0 8px;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--text);
+}
+.sheet__note {
+  margin: 0 0 8px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-2);
+}
+.sheet__opt {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 46px;
+  padding: 0 12px;
+  border-radius: 12px;
+  font-size: 14px;
+  color: var(--text);
+  background: var(--surface-2);
+  text-align: left;
+}
+.sheet__opt--ghost {
+  background: transparent;
+  color: var(--text-2);
+  justify-content: center;
+}
+.sheet__input {
+  min-height: 44px;
+  padding: 0 14px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 14px;
+}
+.sheet__msg {
+  margin: 4px 0;
+  font-size: 12px;
+  color: var(--text-2);
+}
+.hidden {
+  display: none;
+}
+.btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 40px;
+  padding: 0 16px;
+  border-radius: 999px;
+  font-size: 13px;
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.btn--primary {
+  color: var(--on-accent);
+  background: var(--accent);
+}
+.btn:disabled {
+  opacity: 0.5;
+}
+.icon-btn {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  color: var(--text);
+}
+.tools__btn {
+  min-height: 32px;
+  min-width: 32px;
+  padding: 0 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  color: var(--text-2);
+}
+
+/* 文章阅读浮层 */
+.reader {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+}
+.reader__body {
+  flex: 1;
+  padding: 8px 18px calc(30px + var(--safe-bottom));
+}
+.reader__meta {
+  margin: 0 0 14px;
+  font-size: 12px;
+  color: var(--text-3);
+}
+.reader__content {
+  font-family: var(--font-serif);
+  font-size: 16.5px;
+  line-height: 1.9;
+  color: var(--text);
+  margin-bottom: 20px;
+}
+.reader__content :deep(img) {
+  max-width: 100%;
+  height: auto;
+  border-radius: 6px;
+}
+
+.fade-enter-active,
+.fade-leave-active {
+  transition: opacity 0.2s var(--ease);
+}
+.fade-enter-from,
+.fade-leave-to {
+  opacity: 0;
+}
+.page-enter-active,
+.page-leave-active {
+  transition: transform 0.28s var(--ease), opacity 0.22s var(--ease);
+}
+.page-enter-from,
+.page-leave-to {
+  transform: translateY(24px);
+  opacity: 0;
+}
+</style>

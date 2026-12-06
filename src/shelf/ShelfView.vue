@@ -1716,7 +1716,7 @@ onMounted(() => {
      bottom 都是 20px + 安全区，两个浮块落在同一条底线上 */
   position: fixed;
   left: 18px;
-  bottom: calc(20px + var(--safe-bottom));
+  bottom: calc(20px + var(--safe-bottom) + var(--tabbar-h, 0px));
   z-index: 20;
   padding: 7px 14px;
   border-radius: 999px;
@@ -2108,7 +2108,7 @@ onMounted(() => {
   position: fixed;
   left: 16px;
   right: 16px;
-  bottom: calc(16px + var(--safe-bottom));
+  bottom: calc(16px + var(--safe-bottom) + var(--tabbar-h, 0px));
   z-index: 24;
   display: flex;
   gap: 8px;

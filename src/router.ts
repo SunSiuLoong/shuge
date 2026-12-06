@@ -3,7 +3,14 @@ import { ref } from 'vue'
 export type Route =
   | { name: 'shelf' }
   | { name: 'reader'; id: number }
-  /** section 是设置页二级分类（theme/shelf/sync/meta/about），空表示分类列表 */
+  | { name: 'feeds' }
+  /** 订阅源的文章阅读视图：feedId 定位到某个源 */
+  | { name: 'feed'; id: number }
+  /** 订阅源管理页 */
+  | { name: 'feedManage' }
+  /** 「我的」页（承载设置入口与订阅源开关） */
+  | { name: 'mine' }
+  /** section 是设置页二级分类（theme/shelf/sync/meta/community/about），空表示分类列表 */
   | { name: 'settings'; section?: string }
   | { name: 'about' }
 
@@ -16,6 +23,13 @@ const parse = (): Route => {
     const sub = raw.match(/^\/settings\/([a-z]+)/)
     return { name: 'settings', section: sub?.[1] }
   }
+  if (raw.startsWith('/feeds/manage')) return { name: 'feedManage' }
+  if (raw.startsWith('/feeds/')) {
+    const f = raw.match(/^\/feeds\/(\d+)/)
+    if (f) return { name: 'feed', id: Number(f[1]) }
+  }
+  if (raw.startsWith('/feeds')) return { name: 'feeds' }
+  if (raw.startsWith('/mine')) return { name: 'mine' }
   return { name: 'shelf' }
 }
 
