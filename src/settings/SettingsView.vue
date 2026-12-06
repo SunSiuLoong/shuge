@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
-import { ArrowLeft, Check, ChevronRight, Image, RotateCcw } from 'lucide-vue-next'
+import { ArrowLeft, Check, Image, RotateCcw } from 'lucide-vue-next'
 import { navigate, route } from '../router'
 import {
   appDark,
@@ -28,6 +28,7 @@ import SyncSection from './SyncSection.vue'
 import MetaSection from './MetaSection.vue'
 import AboutSection from './AboutSection.vue'
 import CommunitySection from '../community/CommunitySection.vue'
+import SettingsCats from './SettingsCats.vue'
 import { feedEnabled, feedRelay } from '../feeds/store'
 import { aiConfig, aiConfigured } from '../feeds/ai'
 import { useSwipe } from '../ui/swipe'
@@ -108,7 +109,8 @@ const importPicked = async (): Promise<void> => {
   }
 }
 
-/** 设置页二级分类。第一层只列这些名字，点进去才展开该类的参数 */
+/** 设置页二级分类。第一层只列这些名字，点进去才展开该类的参数。
+ *  订阅源始终列在 06（关了也能从这进重新打开）；关于固定 07 */
 const SECTIONS = computed(() => {
   const base = [
     { key: 'theme', no: '01', label: '主题' },
@@ -116,17 +118,20 @@ const SECTIONS = computed(() => {
     { key: 'sync', no: '03', label: '同步' },
     { key: 'meta', no: '04', label: '标签、评分与评论' },
     { key: 'community', no: '05', label: '社区' },
-    { key: 'about', no: '06', label: '关于' },
+    { key: 'feeds', no: '06', label: '订阅源' },
+    { key: 'about', no: '07', label: '关于' },
   ]
-  // 订阅源开着才出现 AI 设置（AI 生成订阅源要用）
-  if (feedEnabled.value) {
-    base.splice(5, 0, { key: 'ai', no: '06', label: 'AI 设置' })
-    return base.map((s, i) => ({ ...s, no: String(i + 1).padStart(2, '0') }))
-  }
   return base
 })
 
-type SectionKey = 'theme' | 'shelf' | 'sync' | 'meta' | 'community' | 'about' | 'ai'
+type SectionKey =
+  | 'theme'
+  | 'shelf'
+  | 'sync'
+  | 'meta'
+  | 'community'
+  | 'feeds'
+  | 'about'
 
 /** 当前打开的分类；null 表示停在分类列表。分类放在路由里，
    这样标题栏返回键和系统返回都能一级一级退 */
@@ -263,21 +268,9 @@ onMounted(syncApplied)
          中间留一帧空白，整块设置区看起来就是在闪。两个滚动层叠在 stage 里 -->
     <div class="settings__stage">
     <Transition :name="navDir === 'fwd' ? 'setfwd' : 'setback'" @after-enter="resetScroll">
-      <!-- 第一层：只列分类名 -->
+      <!-- 第一层：只列分类名（用共享组件，跟「我的」页严格一致） -->
       <div v-if="!section" key="list" ref="scrollEl" class="settings__scroll scroll-y">
-      <nav class="card cats">
-        <button
-          v-for="s in SECTIONS"
-          :key="s.key"
-          class="cat"
-          type="button"
-          @click="open(s.key)"
-        >
-          <span class="cat__no">{{ s.no }}</span>
-          <span class="cat__name">{{ s.label }}</span>
-          <ChevronRight class="cat__arrow" :size="18" :stroke-width="1.8" />
-        </button>
-      </nav>
+      <SettingsCats :sections="SECTIONS" :open="open" />
 
       <p class="note">
         本地优先：书籍文件存在浏览器私有目录，不上传、不联网。换设备或清缓存会丢，重要藏书请自行留档。
@@ -657,65 +650,76 @@ onMounted(syncApplied)
         <CommunitySection />
       </template>
 
-      <!-- 06 AI 设置（订阅源开着才有） -->
-      <template v-else-if="section === 'ai'">
+      <!-- 06 订阅源：总开关 + AI 配置（AI 收在订阅源里，关了开关 AI 配置也收起） -->
+      <template v-else-if="section === 'feeds'">
         <p class="lead">
-          配一个 OpenAI 兼容的对话接口，「贴网址生成订阅源」会调它分析页面结构。
-          地址与 key 只存本机，不上传。
+          在底部导航显示「订阅源」页，订阅站点并按规则拉取文章。内容只存本机。
         </p>
         <section class="card">
-          <div class="row row--col">
-            <span>接口地址（baseUrl）</span>
-            <input
-              v-model="aiConfig.baseUrl"
-              class="input"
-              type="url"
-              placeholder="https://api.openai.com/v1"
-              spellcheck="false"
-            />
-          </div>
-          <div class="row row--col">
-            <span>API Key</span>
-            <input
-              v-model="aiConfig.apiKey"
-              class="input"
-              type="password"
-              placeholder="sk-..."
-              spellcheck="false"
-              autocomplete="off"
-            />
-          </div>
-          <div class="row row--col">
-            <span>模型名</span>
-            <input
-              v-model="aiConfig.model"
-              class="input"
-              type="text"
-              placeholder="gpt-4o-mini / deepseek-chat / ..."
-              spellcheck="false"
-            />
-          </div>
+          <label class="row row--switch">
+            <span>启用订阅源</span>
+            <input v-model="feedEnabled.value" class="toggle" type="checkbox" />
+          </label>
           <p class="hint hint--tight">
-            {{ aiConfigured() ? '已配置，可用「贴网址 AI 生成订阅源」。' : '三项填齐才能用 AI 生成。常见兼容端点：OpenAI、DeepSeek、Moonshot、通义、自建 OneAPI。' }}
+            关掉后底部导航不再显示「订阅源」页，已订阅的源与文章保留在本机。
           </p>
         </section>
 
-        <section class="card">
-          <div class="row row--col">
-            <span>浏览器端中继地址（可选）</span>
-            <input
-              v-model="feedRelay.value"
-              class="input"
-              type="url"
-              placeholder="http://127.0.0.1:8787"
-              spellcheck="false"
-            />
-          </div>
-          <p class="hint hint--tight">
-            只在网页版调试时用：浏览器直连第三方站会被 CORS 拦，填一个中继地址转发。
-            装成 App 用不到（走原生请求，不受 CORS 限制）。
-          </p>
-        </section>
+        <template v-if="feedEnabled.value">
+          <section class="card">
+            <div class="row row--col">
+              <span>接口地址（baseUrl）</span>
+              <input
+                v-model="aiConfig.baseUrl"
+                class="input"
+                type="url"
+                placeholder="https://api.openai.com/v1"
+                spellcheck="false"
+              />
+            </div>
+            <div class="row row--col">
+              <span>API Key</span>
+              <input
+                v-model="aiConfig.apiKey"
+                class="input"
+                type="password"
+                placeholder="sk-..."
+                spellcheck="false"
+                autocomplete="off"
+              />
+            </div>
+            <div class="row row--col">
+              <span>模型名</span>
+              <input
+                v-model="aiConfig.model"
+                class="input"
+                type="text"
+                placeholder="gpt-4o-mini / deepseek-chat / ..."
+                spellcheck="false"
+              />
+            </div>
+            <p class="hint hint--tight">
+              {{ aiConfigured() ? '已配置，可用「贴网址 AI 生成订阅源」。' : '三项填齐才能用 AI 生成。常见兼容端点：OpenAI、DeepSeek、Moonshot、通义、自建 OneAPI。' }}
+            </p>
+          </section>
+
+          <section class="card">
+            <div class="row row--col">
+              <span>浏览器端中继地址（可选）</span>
+              <input
+                v-model="feedRelay.value"
+                class="input"
+                type="url"
+                placeholder="http://127.0.0.1:8787"
+                spellcheck="false"
+              />
+            </div>
+            <p class="hint hint--tight">
+              只在网页版调试时用：浏览器直连第三方站会被 CORS 拦，填一个中继地址转发。
+              装成 App 用不到（走原生请求，不受 CORS 限制）。
+            </p>
+          </section>
+        </template>
       </template>
 
       <!-- 07 关于 -->
@@ -878,53 +882,7 @@ onMounted(syncApplied)
   color: var(--text-2);
 }
 
-/* ---- 第一层：分类列表 ----
-   借 .card 的容器面（外观切换时自动跟玻璃/纸面），只去掉内边距让行贴边 */
-.cats {
-  padding: 0;
-  overflow: hidden;
-}
-
-.cat {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  width: 100%;
-  min-height: 60px;
-  padding: 0 14px 0 16px;
-  text-align: left;
-  color: var(--text);
-  transition: background-color var(--dur) var(--ease);
-}
-
-.cat + .cat {
-  border-top: 1px solid var(--line);
-}
-
-.cat:active {
-  background: color-mix(in srgb, var(--text) 8%, transparent);
-}
-
-.cat__no {
-  flex: none;
-  width: 20px;
-  font-size: 10px;
-  letter-spacing: 0.14em;
-  font-variant-numeric: tabular-nums;
-  color: var(--text-3);
-}
-
-.cat__name {
-  flex: 1;
-  font-family: var(--font-serif);
-  font-size: 15.5px;
-  letter-spacing: 0.02em;
-}
-
-.cat__arrow {
-  flex: none;
-  color: var(--text-3);
-}
+/* 分类列表样式已抽到 SettingsCats.vue，「我的」页与设置页共用同一套 */
 
 /* 第二层的引导说明：位置对应原来卡片里的 card__note */
 .lead {
