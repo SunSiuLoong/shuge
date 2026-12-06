@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { ArrowLeft, Check, Image, RotateCcw } from 'lucide-vue-next'
-import { navigate, route } from '../router'
+import { navigate, route, settingsBackPath } from '../router'
 import {
   appDark,
   settings,
@@ -236,8 +236,9 @@ const onSwipeClick = (e: MouseEvent): void => {
 
 /** 返回键 / 右滑共用：二级只退到分类列表，一级才回书架 */
 const back = (): void => {
+  // 二级分类先退到分类列表；分类列表再退回「进设置前的顶级页」（书架或我的）
   if (section.value) navigate('/settings')
-  else navigate('/')
+  else navigate(settingsBackPath())
 }
 
 useSwipe(

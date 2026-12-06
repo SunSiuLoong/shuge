@@ -4,13 +4,14 @@ import {
   ArrowLeft, Check, Globe, Import, Plus, RefreshCw,
   Search, Settings2, Sparkles, Trash2, ShieldAlert,
 } from 'lucide-vue-next'
-import { navigate, route } from '../router'
+import { navigate, route, takeImportUrl } from '../router'
 import {
   feedRelay, listFeeds, listItems, getFeed, addFeed, deleteFeed,
   fetchFeed, fetchAllFeeds, markAllRead, markItemRead,
 } from './store'
 import { checkHealth, checkAllFeeds, isStaleCheck } from './health'
 import { generateFromUrl, aiConfigured } from './ai'
+import { fetchUrl } from './fetch'
 import { initialOf } from './parse'
 import type { Feed, FeedItem, FeedHealth } from './types'
 import { useSwipe } from '../ui/swipe'
@@ -65,11 +66,24 @@ const loadCurrent = async (id: number): Promise<void> => {
 onMounted(async () => {
   await refreshFeeds()
   if (route.value.name === 'feed') await loadCurrent(route.value.id)
+  // 源仓库点订阅源链接 / 深链接进来：自动拉起「链接在线导入」并预填
+  const pending = takeImportUrl()
+  if (pending) {
+    urlInput.value = pending
+    urlOpen.value = true
+  }
 })
 
 watch(route, async (r) => {
-  if (r.name === 'feeds') await refreshFeeds()
-  else if (r.name === 'feed') await loadCurrent(r.id)
+  if (r.name === 'feeds') {
+    await refreshFeeds()
+    // 已停在订阅源页时深链接进来（App 未重建、onMounted 不再触发）也要拉起导入面板
+    const pending = takeImportUrl()
+    if (pending) {
+      urlInput.value = pending
+      urlOpen.value = true
+    }
+  } else if (r.name === 'feed') await loadCurrent(r.id)
 })
 
 /* ---- 网格分组 ---- */
@@ -205,6 +219,43 @@ const runAi = async (): Promise<void> => {
     aiMsg.value = e instanceof Error ? e.message : '生成失败'
   } finally {
     aiBusy.value = false
+  }
+}
+
+/* ---- 链接在线导入：贴一个源仓库/源列表网址，抓下来解析入库（像阅读那样） ---- */
+const urlOpen = ref(false)
+const urlInput = ref('')
+const urlBusy = ref(false)
+const urlMsg = ref('')
+
+/** 抓远程 JSON 并复用文件导入的解析逻辑。源仓库链接（.json / 含 rssSources）都走这里 */
+const runUrlImport = async (raw?: string): Promise<void> => {
+  const url = (raw ?? urlInput.value).trim()
+  if (!url) return
+  if (!/^https?:\/\//i.test(url)) {
+    urlMsg.value = '请填 http(s) 链接'
+    return
+  }
+  urlBusy.value = true
+  urlMsg.value = '抓取链接…'
+  try {
+    const res = await fetchUrl(url, { relay: feedRelay.value, timeout: 20000 })
+    if (!res.ok || !res.text) {
+      urlMsg.value = res.error || `抓取失败（HTTP ${res.status}）`
+      return
+    }
+    urlMsg.value = '解析中…'
+    const added = await importFeedsJson(res.text)
+    urlMsg.value = `导入 ${added} 个源`
+    if (added > 0) {
+      urlOpen.value = false
+      urlInput.value = ''
+      addOpen.value = false
+    }
+  } catch (e) {
+    urlMsg.value = e instanceof Error ? e.message : '导入失败'
+  } finally {
+    urlBusy.value = false
   }
 }
 
@@ -437,6 +488,9 @@ const back = (): void => {
           <button class="sheet__opt" type="button" @click="importInput?.click()">
             <Import :size="18" :stroke-width="1.8" /> 导入 JSON 文件
           </button>
+          <button class="sheet__opt" type="button" @click="addOpen = false; urlInput = ''; urlMsg = ''; urlOpen = true">
+            <Globe :size="18" :stroke-width="1.8" /> 链接在线导入
+          </button>
           <button class="sheet__opt" type="button" @click="addOpen = false; aiOpen = true">
             <Sparkles :size="18" :stroke-width="1.8" /> 贴网址 AI 生成
           </button>
@@ -459,6 +513,37 @@ const back = (): void => {
             {{ aiBusy ? '生成中…' : '生成' }}
           </button>
           <button class="sheet__opt sheet__opt--ghost" type="button" @click="aiOpen = false">取消</button>
+        </div>
+      </div>
+    </Transition>
+
+    <!-- 链接在线导入面板：贴源仓库/源列表网址，抓下来解析入库 -->
+    <Transition name="fade">
+      <div v-if="urlOpen" class="mask" @click="urlBusy || (urlOpen = false)">
+        <div class="sheet" @click.stop>
+          <p class="sheet__title">链接在线导入</p>
+          <p class="sheet__note">
+            粘贴订阅源仓库或源列表链接（.json），自动抓取并导入。
+            在源仓库里点订阅源链接也能直接拉起这里。
+          </p>
+          <input
+            v-model="urlInput"
+            class="sheet__input"
+            type="url"
+            placeholder="https://.../sources.json"
+            spellcheck="false"
+            @keydown.enter="runUrlImport()"
+          />
+          <p v-if="urlMsg" class="sheet__msg">{{ urlMsg }}</p>
+          <button
+            class="btn btn--primary"
+            type="button"
+            :disabled="urlBusy || !urlInput.trim()"
+            @click="runUrlImport()"
+          >
+            {{ urlBusy ? '导入中…' : '导入' }}
+          </button>
+          <button class="sheet__opt sheet__opt--ghost" type="button" @click="urlOpen = false">取消</button>
         </div>
       </div>
     </Transition>

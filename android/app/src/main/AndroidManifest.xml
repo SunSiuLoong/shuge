@@ -22,6 +22,15 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
 
+            <!-- [shuge] 订阅源在线导入深链接：shuge://import?url=<源仓库/源列表链接>
+                 源仓库网页里点订阅源链接（href 用这个 scheme）会拉起本 App 自动导入 -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="shuge" android:host="import" />
+            </intent-filter>
+
         </activity>
 
         <!-- App 内置浏览器：整屏 WebView + 自绘工具栏，不对外导出 -->

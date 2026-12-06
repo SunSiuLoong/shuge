@@ -2,7 +2,7 @@ import { Capacitor } from '@capacitor/core'
 import { watch } from 'vue'
 import { settings, resolveTheme } from './settings'
 import { READER_PALETTES } from './reader/theme'
-import { route, navigate } from './router'
+import { route, navigate, settingsBackPath } from './router'
 import { setNativeWindowBackground } from './ui/systemcolor'
 
 /** 是否跑在 Capacitor 原生壳里（APK） */
@@ -65,9 +65,10 @@ export const initNative = async (): Promise<void> => {
         new CustomEvent('shuge:back', { cancelable: true }),
       )
       if (consumed) return
-      // [shuge] 设置页二级分类：返回键先退到分类列表，再退才是书架（与右滑一致）
-      if (route.value.name === 'settings' && route.value.section) {
-        navigate('/settings')
+      // [shuge] 设置页二级分类：返回键先退到分类列表，再退回进设置前的顶级页（书架或我的）
+      if (route.value.name === 'settings') {
+        if (route.value.section) navigate('/settings')
+        else navigate(settingsBackPath())
         return
       }
       // [shuge] 订阅源：文章流/管理页 → 网格 → 我的（或书架）
@@ -84,6 +85,16 @@ export const initNative = async (): Promise<void> => {
         return
       }
       await App.exitApp()
+    })
+
+    // [shuge] 订阅源在线导入深链接：shuge://import?url=<源仓库/源列表链接>
+    // 源仓库网页点订阅源链接拉起 App，把链接转给订阅源页自动打开导入面板
+    await App.addListener('appUrlOpen', (data) => {
+      const raw = data.url ?? ''
+      const m = /[?&]url=([^&]+)/.exec(raw)
+      if (!m) return
+      const target = decodeURIComponent(m[1])
+      if (target) navigate(`/feeds?import=${encodeURIComponent(target)}`)
     })
   } catch (e) {
     console.warn('返回键注册失败', e)
