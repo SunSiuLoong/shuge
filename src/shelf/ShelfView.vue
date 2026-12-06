@@ -7,7 +7,6 @@ import {
   Pencil,
   Plus,
   Search,
-  Settings2,
   SlidersHorizontal,
   Tag,
   Tags,
@@ -803,7 +802,7 @@ onMounted(() => {
             <span class="brand__cap">SHUGE / READING ARCHIVE</span>
           </span>
         </h1>
-        <!-- 工具区：搜索 + 设置（排序在设置的书架分组里） -->
+        <!-- 工具区：搜索（排序在设置的书架分组里） -->
         <div class="topbar__tools">
           <button
             class="icon-btn"
@@ -814,14 +813,6 @@ onMounted(() => {
           >
             <Search v-if="!showSearch" :size="19" :stroke-width="1.6" />
             <X v-else :size="19" :stroke-width="1.6" />
-          </button>
-          <button
-            class="icon-btn"
-            type="button"
-            aria-label="设置"
-            @click="navigate('/settings')"
-          >
-            <Settings2 :size="19" :stroke-width="1.6" />
           </button>
         </div>
       </template>

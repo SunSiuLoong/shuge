@@ -464,7 +464,10 @@ const back = (): void => {
       <div class="scroll-y feeds__scroll">
         <section class="macts">
           <button class="btn" type="button" @click="importInput?.click()">
-            <Import :size="16" :stroke-width="1.8" /> 导入
+            <Import :size="16" :stroke-width="1.8" /> 导入文件
+          </button>
+          <button class="btn" type="button" @click="urlInput = ''; urlMsg = ''; urlOpen = true">
+            <Globe :size="16" :stroke-width="1.8" /> 在线导入
           </button>
           <button class="btn" type="button" @click="aiOpen = true">
             <Sparkles :size="16" :stroke-width="1.8" /> AI 生成
