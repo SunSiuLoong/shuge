@@ -85,10 +85,18 @@ export const checkHealth = async (feed: Feed, relay?: string): Promise<HealthRes
   // 第 2 层 结构：规则命中数。命中 0 不重试（HTTP 200 说明站点活着，命中 0 是确定性结果）
   const { hit } = parseFeed(feed, res)
   if (hit === 0) {
+    // 诊断：页面标题 + 正文摘要，帮用户判断是不是 SPA / 验证页
+    const titleMatch = /<title[^>]*>([^<]*)<\/title>/i.exec(res.text)
+    const pageTitle = titleMatch?.[1]?.trim() ?? ''
+    const isSpa = /<div id="app"><\/div>|<div id="root"><\/div>|__NEXT_DATA__/.test(res.text)
+    const ruleHint = feed.rules.list
+      ? `列表规则「${feed.rules.list}」`
+      : '列表规则为空（走 RSS/Atom 解析）'
+    const diag = isSpa ? '；页面是 JS 渲染的 SPA 空壳' : ''
     const r: HealthResult = {
       status: 'stale',
-      message: '站点可访问，但规则失效（命中 0 条）——站点可能改版了',
-      detail: `HTTP ${lastStatus}，${lastBytes} 字节，规则 ${feed.rules.list} 命中 0`,
+      message: `规则未命中 · ${ruleHint}${diag}`,
+      detail: `HTTP ${lastStatus}，${lastBytes} 字节，页面标题「${pageTitle}」${isSpa ? '（SPA）' : ''}`,
       hit: 0,
       httpStatus: lastStatus,
     }

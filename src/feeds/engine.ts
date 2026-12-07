@@ -310,6 +310,8 @@ const evalChainList = (
 /**
  * 在作用域内执行一条链式选择 + 取值。
  * 用于字段规则：所有步骤（除最后一步）都是子选择器，最后一步是取值类型。
+ *   已知取值关键字：text/html/ownText/textNodes/all
+ *   其他末段：属性名（如 href、src、data-url）
  */
 const evalChainField = (
   scope: Element | Document,
@@ -317,12 +319,12 @@ const evalChainField = (
 ): string => {
   if (chainParts.length === 0) return ''
 
+  const knownExtractions = new Set(['text', 'html', 'ownText', 'textNodes', 'all'])
+
   // 单步骤情况
   if (chainParts.length === 1) {
     const part = chainParts[0]
-    const knownExtractions = new Set(['text', 'html', 'ownText', 'textNodes', 'all'])
     if (knownExtractions.has(part)) {
-      // 直接从 scope 取值
       return extractValue(scope as Element, part)
     }
     // 当作选择器，默认取 text
@@ -334,11 +336,9 @@ const evalChainField = (
     return ''
   }
 
-  // 多步骤：所有（除最后）都是子选择器，最后一步是取值类型
+  // 多步骤：所有（除最后）都是子选择器
   const selectorParts = chainParts.slice(0, -1)
   const lastPart = chainParts[chainParts.length - 1]
-  const knownExtractions = new Set(['text', 'html', 'ownText', 'textNodes', 'all'])
-  const extraction = knownExtractions.has(lastPart) ? lastPart : lastPart
 
   let current: Element[] = [scope as Element]
   for (const part of selectorParts) {
@@ -350,22 +350,18 @@ const evalChainField = (
     current = next
   }
 
-  // 最后一步：如果是已知取值关键字，从当前元素取值
+  // 最后一步：已知取值关键字 → 从当前元素取值
   if (knownExtractions.has(lastPart)) {
     for (const el of current) {
-      const v = extractValue(el, extraction)
+      const v = extractValue(el, lastPart)
       if (v) return v
     }
     return ''
   }
 
-  // 否则：最后一步也是选择器，然后取 text（默认）
-  const finalEls: Element[] = []
+  // 最后一步：属性名 → 从当前元素取属性（a@href → 取 a 元素的 href 属性）
   for (const el of current) {
-    finalEls.push(...resolveSelectorStep(el, lastPart))
-  }
-  for (const el of finalEls) {
-    const v = extractValue(el, 'text')
+    const v = extractValue(el, lastPart)
     if (v) return v
   }
   return ''

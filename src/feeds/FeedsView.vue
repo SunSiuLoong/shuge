@@ -31,6 +31,8 @@ const current = ref<Feed | null>(null)
 const loadingFeeds = ref(true)
 const busy = ref(false)
 const msg = ref('')
+/** 全部检查进度：done/total，null = 未在检查 */
+const checkProgress = ref<{ done: number; total: number; ok: number; fail: number } | null>(null)
 
 /* ---- 健康状态呈现 ---- */
 const HEALTH_DOT: Record<FeedHealth, string> = {
@@ -309,8 +311,20 @@ const checkAll = async (): Promise<void> => {
   if (busy.value) return
   busy.value = true
   msg.value = ''
-  await checkAllFeeds(feeds.value, feedRelay.value, () => void refreshFeeds())
-  msg.value = '检查完成'
+  const total = feeds.value.length
+  let done = 0
+  let ok = 0
+  let fail = 0
+  checkProgress.value = { done: 0, total, ok: 0, fail: 0 }
+  await checkAllFeeds(feeds.value, feedRelay.value, (_id, result) => {
+    done++
+    if (result.status === 'healthy') ok++
+    else if (result.status !== 'unknown') fail++
+    checkProgress.value = { done, total, ok, fail }
+    void refreshFeeds()
+  })
+  checkProgress.value = null
+  msg.value = `检查完成：${ok} 正常 / ${fail} 异常 / ${total} 共`
   busy.value = false
 }
 
@@ -529,7 +543,13 @@ const back = (): void => {
             <Sparkles :size="16" :stroke-width="1.8" /> AI 生成
           </button>
           <button class="btn" type="button" :disabled="busy" @click="checkAll">
-            <ShieldAlert :size="16" :stroke-width="1.8" /> 全部检查
+            <ShieldAlert :size="16" :stroke-width="1.8" />
+            <template v-if="checkProgress">
+              检查中 {{ checkProgress.done }}/{{ checkProgress.total }}
+              <span v-if="checkProgress.ok" class="check-ok">{{ checkProgress.ok }}✓</span>
+              <span v-if="checkProgress.fail" class="check-fail">{{ checkProgress.fail }}✗</span>
+            </template>
+            <template v-else>全部检查</template>
           </button>
           <button class="btn btn--primary" type="button" :disabled="busy" @click="pullAll">
             <RefreshCw :size="16" :stroke-width="1.8" /> 全部拉取
@@ -715,6 +735,9 @@ const back = (): void => {
   font-size: 12px;
   color: var(--text-2);
 }
+/* 全部检查进度 */
+.btn .check-ok { color: var(--primary); margin-left: 4px; }
+.btn .check-fail { color: var(--error, #e53935); margin-left: 4px; }
 
 /* 网格 */
 .fgroup {
