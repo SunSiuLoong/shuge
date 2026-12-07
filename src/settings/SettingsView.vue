@@ -234,11 +234,12 @@ const onSwipeClick = (e: MouseEvent): void => {
   }
 }
 
-/** 返回键 / 右滑共用：二级只退到分类列表，一级才回书架 */
+/** 返回键 / 右滑共用：二级分类直接退回「进设置前的顶级页」（我的或书架）。
+ *  一级分类列表（SettingsCats）和「我的」页是同一套七个分类，内容重复，
+ *  把它当返回中转层纯属多余——以前二级先退到 /settings 再退顶级页，
+ *  用户会看到顶栏标题在「分类名 → 设置」闪一下还得再按一次，已去掉这层。 */
 const back = (): void => {
-  // 二级分类先退到分类列表；分类列表再退回「进设置前的顶级页」（书架或我的）
-  if (section.value) navigate('/settings')
-  else navigate(settingsBackPath())
+  navigate(settingsBackPath())
 }
 
 useSwipe(

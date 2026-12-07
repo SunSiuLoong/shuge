@@ -65,10 +65,10 @@ export const initNative = async (): Promise<void> => {
         new CustomEvent('shuge:back', { cancelable: true }),
       )
       if (consumed) return
-      // [shuge] 设置页二级分类：返回键先退到分类列表，再退回进设置前的顶级页（书架或我的）
+      // [shuge] 设置页（含二级分类）：直接退回进设置前的顶级页（书架或我的）。
+      // 一级分类列表与「我的」页内容重复，不作为返回中转层
       if (route.value.name === 'settings') {
-        if (route.value.section) navigate('/settings')
-        else navigate(settingsBackPath())
+        navigate(settingsBackPath())
         return
       }
       // [shuge] 订阅源：文章流/管理页 → 网格 → 我的（或书架）

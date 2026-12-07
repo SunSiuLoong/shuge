@@ -136,7 +136,9 @@ const buildJsonItem = (
  */
 export const parseFeed = (feed: Feed, res: FetchResult): ParseResult => {
   const now = Date.now()
-  const baseUrl = feed.homeUrl || feed.sourceUrl
+  // 基准地址优先用实际落地的 URL（JS 型 sourceUrl 求值后的真域名），
+  // feed.homeUrl 对引导源只是那段 JS 源码，拿它补全相对链接会出错
+  const baseUrl = res.finalUrl || feed.homeUrl || feed.sourceUrl
   const rules = feed.rules
 
   // 反爬拦截优先判：体积小 + 关键词
@@ -150,6 +152,11 @@ export const parseFeed = (feed: Feed, res: FetchResult): ParseResult => {
     if (rssItems.length > 0) {
       return { items: rssItems, hit: rssItems.length }
     }
+    // [shuge] 还不是 XML → 兜底按「页面链接列表」解析。
+    // 地址发布页型引导源（如 yckceo）没有 ruleArticles，落地页就是一串站点地址，
+    // 不兜底就恒为 0 命中，源等于废的。取正文区的 a[href] 当条目，点开走「查看原文」。
+    const links = parseLinksFallback(res.text, baseUrl, feed.id ?? 0, now)
+    if (links.length > 0) return { items: links, hit: links.length }
   }
 
   // JSON 型列表规则：先试 JSON
@@ -185,6 +192,49 @@ export const parseFeed = (feed: Feed, res: FetchResult): ParseResult => {
     return true
   })
   return { items: dedup, hit: dedup.length }
+}
+
+/**
+ * 链接列表兜底（空规则 + 非 XML 页面）。
+ *
+ * 用在「地址发布页」型引导源上：这类源的 sourceUrl 靠 JS 算出当前活域名，
+ * 落地页是一串可用入口，没有 ruleArticles。这里把正文里的链接当成条目，
+ * 点击后走阅读面板的「查看原文」。
+ *
+ * 噪音过滤：导航/页眉/页脚/侧栏里的链接不算，纯锚点（#、javascript:）不算，
+ * 文字过短（<2 字）或过长（>60 字）不算，同 href 只留一条。
+ */
+const parseLinksFallback = (
+  text: string,
+  baseUrl: string,
+  feedId: number,
+  now: number,
+): FeedItem[] => {
+  const doc = new DOMParser().parseFromString(text, 'text/html')
+  const out: FeedItem[] = []
+  const seen = new Set<string>()
+  for (const a of Array.from(doc.querySelectorAll('a[href]'))) {
+    if (a.closest('nav, header, footer, aside')) continue
+    const href = (a.getAttribute('href') ?? '').trim()
+    if (!href || href.startsWith('#') || /^javascript:/i.test(href)) continue
+    const cls = `${a.className} ${a.parentElement?.className ?? ''}`
+    if (/nav|menu|footer|header|logo|breadcrumb/i.test(cls)) continue
+    const title = (a.textContent ?? '').replace(/\s+/g, ' ').trim()
+    if (title.length < 2 || title.length > 60) continue
+    const abs = absUrl(href, baseUrl)
+    if (!abs || seen.has(abs)) continue
+    seen.add(abs)
+    out.push({
+      feedId,
+      guid: abs,
+      title,
+      link: abs,
+      read: false,
+      fetchedAt: now,
+    })
+    if (out.length >= 60) break
+  }
+  return out
 }
 
 /**

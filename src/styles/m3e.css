@@ -160,7 +160,10 @@
   outline-offset: 1px;
 }
 
-/* ============ 主按钮：FAB（primary container，16dp 圆角） ============ */
+/* ============ 主按钮：FAB（primary container，全圆） ============
+   [m3e] Expressive 的 FAB 是全圆，不再是 MD3 的 16dp 圆角。书架加号 FAB
+   （scoped 里 50×50 + border-radius:50%）与空状态按钮（scoped 里 999px）
+   本就是全圆，这里必须给 --m3-full 才不会用 16px 把它们压成圆角方块。 */
 [data-style='monet'] .fab.fab,
 [data-style='monet'] .empty__btn.empty__btn {
   --fab-bg: var(--md-primary-container, var(--accent));
@@ -168,7 +171,7 @@
   --fab-line: transparent;
   --fab-shadow: none;
   --fab-blur: none;
-  border-radius: var(--m3-md);
+  border-radius: var(--m3-full);
   transition: transform 180ms var(--ease-spring), background-color var(--dur) var(--ease);
 }
 
@@ -268,7 +271,7 @@
 /* 列表行：按压给状态层 */
 [data-style='monet'] .row.row {
   border-radius: var(--m3-sm);
-  min-height: 52px;
+  min-height: 48px;
   transition: background-color 140ms var(--ease);
 }
 

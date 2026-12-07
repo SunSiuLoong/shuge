@@ -584,6 +584,14 @@ html:not([data-scheme]) {
   border: 1px solid var(--glass-line);
   backdrop-filter: blur(10px);}
 
+/* [audit P1] 外观卡片说明：glass 下 --text-3(#767065) 压玻璃面≈#f6f3ee 仅 4.44:1，
+   低于 WCAG AA 4.5；改用 --text-2(#6b665c) 达 5.16:1。classic/monet 已达标不动。
+   双写类压过 SettingsView scoped 的 .style__note[data-v]（同为 0,2,0 时后者赢）。
+   只改颜色，字号保持现状。 */
+[data-style='glass'] .style__note.style__note {
+  color: var(--text-2);
+}
+
 /* [shuge] 书架底部统计浮块（.shelf__foot 悬浮化后跟随玻璃外观；
    双写类名压过 ShelfView 的 scoped 背景） */
 [data-style='glass'] .shelf__foot.shelf__foot {
@@ -626,6 +634,126 @@ html:not([data-scheme]) {
   [data-style='glass'] .tab {
     background: var(--surface-2);
   }
+}
+
+/* ===== [shuge] 液态玻璃三层折射装饰层 =====
+   原理：装饰层用负 z-index 画在「元素自身半透明背景之上、普通流文字之下」，
+   文字子节点不进滤镜，所以中文不会被 displacementMap 扭曲。
+   元素本身只建层叠上下文；绝不给元素或祖先加 filter，否则会成为 backdrop root，
+   backdrop-filter 采不到壁纸，磨砂玻璃直接失效。
+   只给大件玻璃面挂（每张卡跑一次 feTurbulence 会拖垮安卓 WebView）。
+   .topbar(sticky z-index:20)/.shelf__foot(fixed z-index:20)/.rbar(absolute z-index:30)
+   已有 position 与 z-index，保留原值，不写 position:relative/z-index:0 压低层级。 */
+[data-style='glass'] .sheet.sheet,
+[data-style='glass'] .toc.toc,
+[data-style='glass'] .importing,
+[data-style='glass'] .fab {
+  z-index: 0;
+}
+
+/* ① 扭曲层：三层里最底层。渐变本身是软边，displacementMap 的 scale=24 只让边缘起波纹。
+   .rbar 只挂 .rbar--top::before（扭曲层），.rbar--bottom 的折射放到 ::after 承载色调+光泽，
+   原因见下方 ::after 注释 */
+[data-style='glass'] .sheet.sheet::before,
+[data-style='glass'] .toc.toc::before,
+[data-style='glass'] .topbar::before,
+[data-style='glass'] .rbar--top.rbar--top.rbar--top::before,
+[data-style='glass'] .shelf__foot.shelf__foot::before,
+[data-style='glass'] .fab::before,
+[data-style='glass'] .importing::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -3;
+  border-radius: inherit;
+  pointer-events: none;
+  filter: url(#lg-distort);
+  background: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.17),
+    rgba(255, 255, 255, 0.05) 46%,
+    rgba(255, 255, 255, 0.13)
+  );
+}
+
+/* ②+③ 色调 + 光泽：串联在两个 filter 里，用仅剩的 ::after 承载。
+   .rbar 折射层刻意避开 ReaderView 滚动淡出占用的伪元素（可读性优先）：
+   .rbar--top 的 ::after 被 .is-scrolled .rbar--top::after（栏底下方 28px 文字淡出）占用，
+   折射改用其空闲的 ::before 挂扭曲层；.rbar--bottom 的 ::before 被 .is-scrolled .rbar--bottom::before
+   （栏底上方 28px 文字淡出）占用，折射改用其空闲的 ::after 挂色调+光泽。
+   滚动模式淡出与折射分别住在不同伪元素、位置不重叠（淡出在栏外、折射 inset:0 在栏内），两者共存；
+   翻页模式或未滚动时淡出规则本身不匹配，折射照常。特异性三写类名抬到 (0,4,1)，不压淡出所在的另一个伪元素。 */
+[data-style='glass'] .sheet.sheet::after,
+[data-style='glass'] .toc.toc::after,
+[data-style='glass'] .topbar::after,
+[data-style='glass'] .rbar--bottom.rbar--bottom.rbar--bottom::after,
+[data-style='glass'] .shelf__foot.shelf__foot::after,
+[data-style='glass'] .fab::after,
+[data-style='glass'] .importing::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -2;
+  border-radius: inherit;
+  pointer-events: none;
+  filter: url(#lg-tint) url(#lg-spec);
+  mix-blend-mode: screen;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.1), transparent 60%);
+}
+
+/* 降级：不支持 SVG url() 滤镜的 WebView 直接撤掉装饰伪元素，
+   回到原有 backdrop-filter 玻璃，绝不出现空白/黑块。 */
+@supports not (filter: url("#lg-distort")) {
+  [data-style='glass'] .sheet.sheet::before,
+  [data-style='glass'] .sheet.sheet::after,
+  [data-style='glass'] .toc.toc::before,
+  [data-style='glass'] .toc.toc::after,
+  [data-style='glass'] .topbar::before,
+  [data-style='glass'] .topbar::after,
+  [data-style='glass'] .rbar--top.rbar--top.rbar--top::before,
+  [data-style='glass'] .rbar--bottom.rbar--bottom.rbar--bottom::after,
+  [data-style='glass'] .shelf__foot.shelf__foot::before,
+  [data-style='glass'] .shelf__foot.shelf__foot::after,
+  [data-style='glass'] .fab::before,
+  [data-style='glass'] .fab::after,
+  [data-style='glass'] .importing::before,
+  [data-style='glass'] .importing::after {
+    content: none;
+  }
+}
+
+/* ===== [shuge] 液态玻璃背景光斑层 =====
+   纯色底时 backdrop-filter 没东西可采，磨砂/扭曲都看不出、只剩装饰伪元素那层白光泽——
+   这层给玻璃面背后垫几块低饱和柔和色斑（纯 CSS 渐变，不引外部图片），折射/色晕才显出来。
+   只在 glass 主题显示；阅读页 .reader 有不透明 inline 背景（palette.bg）天然盖住它，护眼底不被染色。
+   静态渐变 + blur(60px)，不加 animation（全屏持续重绘会拖垮安卓 WebView）。 */
+.glass-aurora {
+  display: none;
+}
+
+[data-style='glass'] .glass-aurora {
+  display: block;
+  position: fixed;
+  inset: 0;
+  /* 负 z-index：定位元素若用 z-index:0 会画在静态 #app 内容之上（定位层晚于 in-flow 绘制），
+     把整页蒙一层色晕；负值才真正落在内容与玻璃面之下、body 不透明底之上。
+     #app / .shelf / .settings 均无背景，光斑能透出；玻璃面 backdrop-filter 因此采得到彩色。 */
+  z-index: -1;
+  pointer-events: none;
+  filter: blur(60px);
+  background-image:
+    radial-gradient(38% 42% at 16% 18%, rgba(167, 139, 250, 0.5), transparent 70%),
+    radial-gradient(34% 38% at 82% 22%, rgba(96, 165, 250, 0.46), transparent 70%),
+    radial-gradient(40% 40% at 26% 84%, rgba(240, 166, 202, 0.42), transparent 70%),
+    radial-gradient(30% 34% at 86% 78%, rgba(253, 186, 116, 0.36), transparent 70%),
+    radial-gradient(30% 30% at 60% 50%, rgba(129, 140, 248, 0.26), transparent 70%);
+  background-repeat: no-repeat;
+  background-size: 100% 100%;
+}
+
+/* 深色：光斑压暗，避免夜里刺眼 */
+[data-scheme='dark'] .glass-aurora {
+  opacity: 0.45;
 }
 
 /* ============ 重置 ============ */

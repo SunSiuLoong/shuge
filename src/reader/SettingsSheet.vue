@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted } from 'vue'
 import { Minus, Plus, Settings2 } from 'lucide-vue-next'
-import { settings, THEME_LABELS, type ThemeKey } from '../settings'
+import { settings, THEME_LABELS, type ThemeKey, type TypesetKey } from '../settings'
 import type { Book } from '../types'
 import { READER_PALETTES } from './theme'
 import { customFonts, fontCssOf, listFonts } from './fonts'
@@ -10,6 +10,11 @@ const props = defineProps<{ book?: Book }>()
 const emit = defineEmits<{ (e: 'book-font', key?: string): void; (e: 'open-font-manager'): void }>()
 
 const themes = Object.keys(THEME_LABELS) as ThemeKey[]
+/** 排版模式：阅读器统一版式 / 保留出版方原样式 */
+const typesetModes: { value: TypesetKey; label: string }[] = [
+  { value: 'reader', label: '阅读器排版' },
+  { value: 'book', label: '书版排版' },
+]
 const lineSteps = [1.5, 1.65, 1.75, 1.9, 2.05]
 const margins = [12, 20, 28, 36]
 /* [shuge] 字重/字距/段距的可选档（readest 对齐项） */
@@ -102,6 +107,23 @@ const cycleMargin = (): void => {
       </div>
 
       <div class="divider" />
+
+      <!-- 排版模式：阅读器统一版式 / 保留出版方原样式 -->
+      <div class="row">
+        <span class="row__label">排版</span>
+        <div class="row__value">
+          <button
+            v-for="m in typesetModes"
+            :key="m.value"
+            type="button"
+            class="chip"
+            :class="{ 'is-active': settings.typeset === m.value }"
+            @click="settings.typeset = m.value"
+          >
+            {{ m.label }}
+          </button>
+        </div>
+      </div>
 
       <div class="row">
         <span class="row__label">字号</span>

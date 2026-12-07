@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   CheckCheck,
+  ChevronDown,
   ExternalLink,
   Image as ImageIcon,
   Pencil,
@@ -77,9 +78,6 @@ const metaBook = ref<Book | null>(null)
 const coverBook = ref<Book | null>(null)
 const editBook = ref<Book | null>(null)
 const summary = ref<string | null>(null)
-/** 浮块显隐：避开入场转场 transform 对 fixed 的包含块影响 */
-const footVisible = ref(false)
-let footTimer = 0
 // 排序面板：书架顶部排序按钮拉起（排序方式 + 正序/倒序）
 const sortOpen = ref(false)
 
@@ -103,10 +101,6 @@ const pendingDelete = ref<Book[] | null>(null)
 const tagRenaming = ref<string | null>(null)
 
 const isEmpty = computed(() => !loading.value && books.value.length === 0)
-const totalSize = computed(() =>
-  books.value.reduce((sum, b) => sum + (b.fileSize || 0), 0),
-)
-const totalLabel = computed(() => formatBytes(totalSize.value))
 const allSelected = computed(
   () => tabBooks.value.length > 0 && selected.value.length === tabBooks.value.length,
 )
@@ -215,7 +209,7 @@ const pulseGrid = (): void => {
 onBeforeUnmount(() => {
   cancelFill?.()
   cancelFill = null
-  window.clearTimeout(footTimer)
+  document.removeEventListener('pointerdown', onDocPointer)
   // 离开书架前留好滚动位置（打开书 / 去设置再回来都能恢复到原位）
   const el = scrollEl.value
   if (el) {
@@ -509,9 +503,13 @@ const onEditSaved = (book: Book): void => {
 
 /* ---- 书架搜索：默认搜书架（当前标签页），可切本地（全库）与社区（阡陌居） ---- */
 const showSearch = ref(false)
+const searchInputEl = ref<HTMLInputElement | null>(null)
 const query = ref('')
 type SearchScope = 'shelf' | 'local' | 'community'
 const searchScope = ref<SearchScope>('shelf')
+/* 范围内联小下拉：点按钮展开，点别处收起 */
+const scopeOpen = ref(false)
+const scopeEl = ref<HTMLElement | null>(null)
 const communityItems = ref<QmSearchItem[]>([])
 const communitySearching = ref(false)
 const communityMsg = ref('')
@@ -640,15 +638,19 @@ watch([query, searchScope], () => {
 
 const toggleSearch = (): void => {
   showSearch.value = !showSearch.value
-  if (!showSearch.value) {
-    clearTimeout(communityTimer)
-    communitySeq++
-    query.value = ''
-    communityItems.value = []
-    communityMsg.value = ''
-    communitySearching.value = false
-    searchScope.value = 'shelf'
+  scopeOpen.value = false
+  if (showSearch.value) {
+    // 展开动画起来后再聚焦，避免动画期间弹键盘把布局顶乱
+    void nextTick(() => window.setTimeout(() => searchInputEl.value?.focus(), 120))
+    return
   }
+  clearTimeout(communityTimer)
+  communitySeq++
+  query.value = ''
+  communityItems.value = []
+  communityMsg.value = ''
+  communitySearching.value = false
+  searchScope.value = 'shelf'
 }
 
 const openThread = (url: string, title: string): void => {
@@ -797,11 +799,16 @@ onMounted(async () => {
   }
   shelfScroll.top = 0
   shelfScroll.limit = 0
-  // [shuge] 浮块延迟到页面入场转场结束再显示：转场带 transform:scale(.96)，
-  // position:fixed 的包含块会变成 scale 中的祖先导致浮块偏上，
-  // 350ms = leave 130ms + enter 220ms，留够余量
-  footTimer = window.setTimeout(() => { footVisible.value = true }, 350)
+  // 点搜索框范围下拉以外的地方收起浮层
+  document.addEventListener('pointerdown', onDocPointer)
 })
+
+/** 点在范围下拉外 → 收起（下拉内部 stopPropagation，不会触发到这） */
+const onDocPointer = (e: PointerEvent): void => {
+  if (!scopeOpen.value) return
+  const t = e.target as Node
+  if (scopeEl.value && !scopeEl.value.contains(t)) scopeOpen.value = false
+}
 </script>
 
 <template>
@@ -837,16 +844,8 @@ onMounted(async () => {
             <span class="brand__cap">SHUGE / READING ARCHIVE</span>
           </span>
         </h1>
-        <!-- 工具区：排序 + 搜索 -->
+        <!-- 工具区：搜索（左） + 排序（右） -->
         <div class="topbar__tools">
-          <button
-            class="icon-btn"
-            type="button"
-            aria-label="排序"
-            @click="sortOpen = true"
-          >
-            <SlidersHorizontal :size="19" :stroke-width="1.6" />
-          </button>
           <button
             class="icon-btn"
             :class="{ 'is-active': showSearch }"
@@ -857,48 +856,87 @@ onMounted(async () => {
             <Search v-if="!showSearch" :size="19" :stroke-width="1.6" />
             <X v-else :size="19" :stroke-width="1.6" />
           </button>
+          <button
+            class="icon-btn"
+            type="button"
+            aria-label="排序"
+            @click="sortOpen = true"
+          >
+            <SlidersHorizontal :size="19" :stroke-width="1.6" />
+          </button>
         </div>
       </template>
     </header>
 
-    <!-- 搜索条：M3 search bar（胶囊、高面），范围 书架 / 本地 / 社区 -->
-    <div v-if="showSearch" class="searchbar">
-      <Search class="searchbar__icon" :size="17" :stroke-width="1.8" />
-      <input
-        v-model="query"
-        class="searchbar__input"
-        type="search"
-        :placeholder="
-          searchScope === 'community'
-            ? '在阡陌居搜索帖子'
-            : searchScope === 'local'
-              ? '搜手机里的电子书'
-              : '搜书名、作者、标签'
-        "
-        enterkeyhint="search"
-      />
-      <button
-        v-if="query"
-        class="searchbar__clear"
-        type="button"
-        aria-label="清空"
-        @click="query = ''"
-      >
-        <X :size="15" :stroke-width="1.8" />
-      </button>
-      <div class="searchbar__scopes">
+    <!-- 搜索层：从顶栏搜索按钮往左延伸展开（覆盖标题区）。
+         右侧自带关闭按钮，正好盖在顶栏搜索/关闭切换钮上——
+         搜索层 z-index 高，会把底下那个钮挡住，所以关闭必须自己带，
+         否则点不到就关不掉。范围用内联小下拉（原生 select 在安卓会弹底部对话框） -->
+    <Transition name="searchx">
+      <div v-if="showSearch" class="searchx">
+        <Search class="searchx__icon" :size="17" :stroke-width="1.8" />
+        <input
+          ref="searchInputEl"
+          v-model="query"
+          class="searchx__input"
+          type="search"
+          :placeholder="
+            searchScope === 'community'
+              ? '在阡陌居搜索帖子'
+              : searchScope === 'local'
+                ? '搜手机里的电子书'
+                : '搜书名、作者、标签'
+          "
+          enterkeyhint="search"
+          @focus="scopeOpen = false"
+        />
         <button
-          v-for="s in scopes"
-          :key="s"
+          v-if="query"
+          class="searchx__clear"
           type="button"
-          class="searchbar__scope"
-          :class="{ 'is-active': searchScope === s }"
-          @click="searchScope = s"
+          aria-label="清空"
+          @click="query = ''"
         >
-          {{ scopeName(s) }}
+          <X :size="15" :stroke-width="1.8" />
+        </button>
+        <!-- 范围：内联小下拉，点击按钮在正下方展开浮层，不弹系统对话框 -->
+        <div ref="scopeEl" class="searchx__scope" data-noswipe>
+          <button
+            class="searchx__scope-btn"
+            type="button"
+            :aria-expanded="scopeOpen"
+            aria-label="搜索范围"
+            @click.stop="scopeOpen = !scopeOpen"
+          >
+            <span>{{ scopeName(searchScope) }}</span>
+            <ChevronDown
+              class="searchx__scope-caret"
+              :class="{ 'is-open': scopeOpen }"
+              :size="13"
+              :stroke-width="2"
+            />
+          </button>
+          <Transition name="scopemenu">
+            <div v-if="scopeOpen" class="searchx__scope-menu">
+              <button
+                v-for="s in scopes"
+                :key="s"
+                type="button"
+                class="searchx__scope-opt"
+                :class="{ 'is-active': searchScope === s }"
+                @click.stop="searchScope = s; scopeOpen = false"
+              >
+                {{ scopeName(s) }}
+              </button>
+            </div>
+          </Transition>
+        </div>
+        <!-- 关闭：盖在顶栏切换钮上，点这里退出搜索 -->
+        <button class="searchx__close" type="button" aria-label="关闭搜索" @click="toggleSearch">
+          <X :size="19" :stroke-width="1.6" />
         </button>
       </div>
-    </div>
+    </Transition>
 
     <!-- 标签页：全部 / 未分类 / 各题材。贴在顶栏下面，滚动时不动。
          长按可重命名，尾部「管理」按钮进标签页管理面板。
@@ -1070,14 +1108,6 @@ onMounted(async () => {
         <p v-if="!loading && !tabBooks.length" class="tabempty">
           这个标签下还没有书
         </p>
-
-        <footer
-          v-if="!selecting"
-          class="shelf__foot"
-          :class="{ 'is-faded': summary, 'is-hidden': !footVisible }"
-        >
-          <span>{{ books.length }} 本 · {{ totalLabel }}</span>
-        </footer>
       </template>
     </main>
 
@@ -1347,7 +1377,7 @@ onMounted(async () => {
 .shelf__scroll {
   flex: 1;
   min-height: 0;
-  /* 底部留 140px：滚到底时统计行要能露在「导入结果」提示条上方 */
+  /* 底部留白：FAB 与 toast 浮在上面，内容别被压住 */
   padding: 4px 0 calc(140px + var(--safe-bottom));
 }
 
@@ -1470,79 +1500,153 @@ onMounted(async () => {
 
 /* 设置入口已移到顶栏右侧齿轮；标题只做展示，双击顶栏仍是「回到顶部」 */
 
-/* ---- 搜索条（M3 search bar：胶囊 + 高面） ---- */
-.searchbar {
+/* ---- 搜索层：贴顶栏、从搜索按钮往左延伸展开 ---- */
+.searchx {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  z-index: 30;
   display: flex;
   align-items: center;
   gap: 8px;
-  margin: 8px 18px 4px;
-  padding: 0 8px 0 14px;
-  min-height: 48px;
-  border-radius: 999px;
-  background: var(--surface-2);
-  flex: none;
+  height: calc(48px + var(--safe-top));
+  padding: var(--safe-top) 14px 0 18px;
+  background: var(--bg);
 }
 
-.searchbar__icon {
+.searchx__icon {
   flex: none;
   color: var(--text-3);
 }
 
-.searchbar__input {
+.searchx__input {
   flex: 1;
   min-width: 0;
-  height: 46px;
+  height: 38px;
   border: 0;
   background: transparent;
   color: var(--text);
   font-size: 14px;
 }
 
-.searchbar__input:focus {
+.searchx__input:focus {
   outline: none;
 }
 
-.searchbar__input::placeholder {
+.searchx__input::placeholder {
   color: var(--text-3);
 }
 
 /* type=search 的原生清除按钮去掉，用自绘的 */
-.searchbar__input::-webkit-search-cancel-button {
+.searchx__input::-webkit-search-cancel-button {
   display: none;
 }
 
-.searchbar__clear {
+.searchx__clear {
   flex: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 32px;
-  height: 32px;
+  width: 30px;
+  height: 30px;
   border-radius: 50%;
   color: var(--text-3);
 }
 
-.searchbar__scopes {
+/* 范围：内联小下拉（按钮 + 正下方浮层），不用原生 select（安卓会弹底部对话框） */
+.searchx__scope {
+  position: relative;
   flex: none;
-  display: flex;
-  gap: 2px;
-  padding: 2px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--line) 55%, transparent);
 }
 
-.searchbar__scope {
+.searchx__scope-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   min-height: 32px;
-  padding: 0 12px;
+  padding: 0 10px;
   border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--text);
   font-size: 12px;
+}
+
+.searchx__scope-caret {
+  color: var(--text-3);
+  transition: transform 160ms var(--ease);
+}
+
+.searchx__scope-caret.is-open {
+  transform: rotate(180deg);
+}
+
+/* 浮层：贴在按钮正下方，右对齐（下拉靠右放，往左展开不超出屏） */
+.searchx__scope-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 40;
+  min-width: 96px;
+  padding: 4px;
+  border-radius: 14px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-card);
+}
+
+.searchx__scope-opt {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 9px 12px;
+  border-radius: 10px;
+  font-size: 13px;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+
+.searchx__scope-opt.is-active {
+  color: var(--text);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  font-weight: 600;
+}
+
+/* 浮层展开/收起：从按钮方向轻微下沉淡入 */
+.scopemenu-enter-active,
+.scopemenu-leave-active {
+  transition: opacity 140ms var(--ease), transform 140ms var(--ease);
+}
+
+.scopemenu-enter-from,
+.scopemenu-leave-to {
+  opacity: 0;
+  transform: translateY(-4px);
+}
+
+/* 关闭：盖在顶栏搜索/关闭切换钮上，保证点得到 */
+.searchx__close {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
   color: var(--text-2);
 }
 
-.searchbar__scope.is-active {
-  color: var(--text);
-  background: var(--surface);
-  font-weight: 600;
+/* 向左延伸展开：原点设在右侧（搜索按钮位置），scaleX 从右往左铺开 */
+.searchx-enter-active,
+.searchx-leave-active {
+  transition: opacity 160ms var(--ease), transform 200ms var(--ease);
+  transform-origin: right center;
+}
+.searchx-enter-from,
+.searchx-leave-to {
+  opacity: 0;
+  transform: scaleX(0.35);
 }
 
 /* 搜索结果 */
@@ -1800,43 +1904,6 @@ onMounted(async () => {
 /* 有组标题时组内网格收紧上边距，免得标题和封面之间空一大块 */
 .group__head + .grid {
   padding-top: 12px;
-}
-
-.shelf__foot {
-  /* 悬浮在屏幕左下的小浮块：原先是文档流里排在所有书后面的统计行，
-     书多了要滚很久才能看到；FAB 在右下，浮块放左下避让。
-     [shuge] 左右边距与右下 FAB 严格对称：left/right 都是 18px，
-     bottom 都是 20px + 安全区，两个浮块落在同一条底线上 */
-  position: fixed;
-  left: 18px;
-  bottom: calc(20px + var(--safe-bottom) + var(--tabbar-h, 0px));
-  z-index: 20;
-  padding: 7px 14px;
-  border-radius: 999px;
-  font-size: 11.5px;
-  color: var(--text-2);
-  letter-spacing: 0.04em;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  box-shadow: var(--shadow-card);
-  transition: opacity 180ms var(--ease), background-color var(--dur) var(--ease),
-    border-color var(--dur) var(--ease);
-  /* [shuge] 切回书架时入场转场带 transform:scale(.96)，
-     position:fixed 的包含块会变成 scale 中的祖先导致浮块偏上。
-     JS 控制显隐（footVisible），等转场结束再显示，不用 CSS 动画——
-     动画的 delay 与转场时长对不齐时会闪一下 */
-  opacity: 1;
-}
-
-/* 未就绪时隐藏（转场期间），就绪后 opacity 过渡到 1 */
-.shelf__foot.is-hidden {
-  opacity: 0;
-  transition: none;
-}
-
-/* 导入结果提示条浮在底部时会正好压在统计行上，先把统计淡出 */
-.shelf__foot.is-faded {
-  opacity: 0;
 }
 
 .empty {

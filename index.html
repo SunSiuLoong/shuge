@@ -129,6 +129,87 @@
       <div class="boot__mark"><span></span><span></span><span></span></div>
       <div class="boot__name">书阁</div>
     </div>
+    <!-- [shuge] 液态玻璃三层折射滤镜：全局 defs，不依赖 Vue 挂载、不受 Transition 影响。
+         不能用 display:none（部分 WebView 下 display:none 的 defs 不生效），用零尺寸 + 绝对定位 + pointer-events:none 隐藏。 -->
+    <svg
+      aria-hidden="true"
+      width="0"
+      height="0"
+      style="position: absolute; pointer-events: none"
+    >
+      <defs>
+        <!-- ① 扭曲层：blur → feDisplacementMap（feTurbulence 噪声作位移图） -->
+        <filter
+          id="lg-distort"
+          x="-20%"
+          y="-20%"
+          width="140%"
+          height="140%"
+          color-interpolation-filters="sRGB"
+        >
+          <feTurbulence
+            type="fractalNoise"
+            baseFrequency="0.010 0.016"
+            numOctaves="2"
+            seed="11"
+            result="turb"
+          />
+          <feGaussianBlur in="turb" stdDeviation="1.6" result="softTurb" />
+          <feGaussianBlur in="SourceGraphic" stdDeviation="0.5" result="soft" />
+          <feDisplacementMap
+            in="soft"
+            in2="softTurb"
+            scale="24"
+            xChannelSelector="R"
+            yChannelSelector="G"
+          />
+        </filter>
+
+        <!-- ② 色调遮罩层：feColorMatrix 提亮偏冷 → feComposite 与源图合成 -->
+        <filter
+          id="lg-tint"
+          x="-10%"
+          y="-10%"
+          width="120%"
+          height="120%"
+          color-interpolation-filters="sRGB"
+        >
+          <feColorMatrix
+            type="matrix"
+            values="1.06 0 0 0 0.015  0 1.05 0 0 0.025  0 0 1.10 0 0.045  0 0 0 0.88 0"
+            result="tinted"
+          />
+          <feComposite in="tinted" in2="SourceGraphic" operator="over" />
+        </filter>
+
+        <!-- ③ 光泽层：feSpecularLighting 高光 -->
+        <filter
+          id="lg-spec"
+          x="-10%"
+          y="-10%"
+          width="120%"
+          height="120%"
+          color-interpolation-filters="sRGB"
+        >
+          <feGaussianBlur in="SourceAlpha" stdDeviation="2.4" result="bump" />
+          <feSpecularLighting
+            in="bump"
+            surfaceScale="4"
+            specularConstant="0.85"
+            specularExponent="18"
+            lighting-color="#ffffff"
+            result="spec"
+          >
+            <feDistantLight azimuth="228" elevation="58" />
+          </feSpecularLighting>
+          <feComposite in="spec" in2="SourceAlpha" operator="in" />
+        </filter>
+      </defs>
+    </svg>
+    <!-- [shuge] 液态玻璃背景光斑层：只在 glass 主题显示（base.css 控制 display）。
+         给玻璃 backdrop-filter 提供可采样的彩色内容，让折射/色晕显出来；纯色底看不出玻璃感。
+         position:fixed + 负 z-index：落在所有内容与玻璃面之下、body 不透明底之上。 -->
+    <div class="glass-aurora" aria-hidden="true"></div>
     <div id="app"></div>
     <script type="module" src="/src/main.ts"></script>
   </body>

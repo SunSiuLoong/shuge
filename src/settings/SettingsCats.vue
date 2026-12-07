@@ -31,16 +31,18 @@ defineProps<{
 
 <style scoped>
 /* 容器面借 .card（外观切换时自动跟玻璃/纸面），只去掉内边距让行贴边。
-   名字用 cats-card 不叫 card，避免和设置页里真正的 .card 内容卡混淆 */
+   名字用 cats-card 不叫 card，避免和设置页里真正的 .card 内容卡混淆。
+   [shuge] 底色掺一层极淡的强调色：纯 --surface（浅色）/透明（深色）下七个分类
+   看着发灰、跟莫奈取色脱节，掺 accent 后整块卡随壁纸主色走，仍是低对比容器面 */
 .cats-card {
   padding: 0;
   overflow: hidden;
   border-radius: var(--radius-lg);
-  background: var(--surface);
+  background: color-mix(in srgb, var(--accent) 7%, var(--surface));
   border: 1px solid var(--line);
 }
 [data-scheme='dark'] .cats-card {
-  background: transparent;
+  background: color-mix(in srgb, var(--accent) 9%, transparent);
 }
 
 .cat {

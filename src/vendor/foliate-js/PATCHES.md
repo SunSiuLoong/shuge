@@ -16,6 +16,9 @@ vendored 自 johnfactotum/foliate-js，基线 commit 见 `COMMIT.txt`（78914ae�
 | `#display` 的 `view.load` | 包 try/catch：章节文档本身加载失败时返回 false，交给 `#goTo` 跳过；不再让异常沿 `#turnPage` 链路抛出（`#createView` 已换掉旧视图，原地也回退不了） |
 | `#goTo` 的 catch | 加载失败解析为 `null`（原为 `{}`），配合 `#display` 守卫停留在旧章节。外层改为循环：`#display` 返回 false 时沿原方向 `#adjacentIndex` 跳过（最多遍历全书），跳过的章节落点取章首/章末，避免卡在空章节上永远翻不过去 |
 | `#turnPage` | try/finally 释放 `#locked`，链路抛异常不再永久卡死 |
+| `View` 新增 `#ready` / `render()` / `expand()` | 只有 section 从 load 完成到 destroy 之间才布局与测量。换章时新 View 挂在 about:blank（无 body）上，这期间容器 resize（系统小窗、系统栏收放）会在空文档上排版并把读者重锚到**上一章开头**；未 ready 时 `render()`/`expand()` 早退。对应上游未合并 PR #166 / #170 |
+| `Paginator.render()` 尾部 | 只有负责定位的视图（分页=当前视图，滚动=主视图）已 ready 才 `#scrollToAnchor(#anchor)`；否则跳过并留一条 warn，避免换章空窗期用旧 anchor 重锚 |
+| `#scrollToAnchor` 入口 | anchor 为 Range/Element 且 `startContainer.isConnected === false`（属已拆掉的旧章节文档）时直接丢弃：既不重锚也不写 `#anchor`，防止 resize/expand 回调晚到一步把画面拽回上一章 |
 
 更早的本地补丁（先于本清单建立，行号为当时值）：
 

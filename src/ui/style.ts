@@ -23,8 +23,8 @@ const syncMonet = async (): Promise<void> => {
   let hex: string | null = null
   if (settings.monetSource === 'system') hex = await systemAccentHex()
   // 系统取不到（网页端 / Android 11 以下 / ROM 没实现）就退回设置里存的色
-  const applied = applyAccentHex(hex ?? settings.monetHex, dark)
-  lastApplied = `${hex ?? settings.monetHex}|${dark}|${applied ?? ''}`
+  const applied = applyAccentHex(hex ?? settings.monetHex, dark, settings.monetChroma)
+  lastApplied = `${hex ?? settings.monetHex}|${dark}|${settings.monetChroma}|${applied ?? ''}`
 }
 
 export const resyncMonet = (): void => {
@@ -43,7 +43,7 @@ export const initUiStyle = (): void => {
   watch(() => settings.glassOpacity, syncGlass, { immediate: true })
 
   watch(
-    [() => settings.uiStyle, () => settings.monetSource, () => settings.monetHex],
+    [() => settings.uiStyle, () => settings.monetSource, () => settings.monetHex, () => settings.monetChroma],
     () => {
       void syncMonet()
     },
@@ -52,7 +52,7 @@ export const initUiStyle = (): void => {
 
   // 明暗变了只需要重算亮度区间，不用重新读系统色
   watch(appDark, (dark) => {
-    if (settings.uiStyle === 'monet') refreshMonet(dark)
+    if (settings.uiStyle === 'monet') refreshMonet(dark, settings.monetChroma)
   })
 
   // 换了壁纸系统色会变，回前台时重取一次（原生壳里才有意义）

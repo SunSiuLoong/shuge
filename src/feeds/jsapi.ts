@@ -51,7 +51,13 @@ const ajaxSync = (url: string, headers?: Record<string, string>): string | null 
   }
 }
 
-/** 同步 HEAD 测速，返回耗时 ms；失败返回 -1（引导源挑最快域名用） */
+/**
+ * 同步 HEAD 测速，返回耗时 ms；失败返回一个足够大的数（引导源挑最快域名用）。
+ *
+ * 失败必须返回「很大」而不是 -1：引导 JS 的判定是 `if (tm<900) {surl=url; break}`，
+ * 返回 -1 会被当成最快的一个直接选中，结果挑中最先抛错（CORS 拦 / 站点已死）的域名。
+ * 实测坑：www.yckceo.com 早已打不开，却被选成了落地域名，整条源 502。
+ */
 const headLatency = (url: string, timeout = 5000): number => {
   const t0 = Date.now()
   try {
@@ -61,7 +67,7 @@ const headLatency = (url: string, timeout = 5000): number => {
     xhr.send(null)
     return Date.now() - t0
   } catch {
-    return -1
+    return 99999
   }
 }
 
@@ -195,6 +201,12 @@ export const buildLegadoGlobals = (ctx: {
   const org = { jsoup: { Jsoup, Connection: { Method: { HEAD: 'HEAD', GET: 'GET' } } } }
   const Packages = { org, java: { util: { Collections: { reverse: (a: { reverse(): unknown }) => a.reverse() } }, lang: { Thread: { sleep: (_ms: number): void => {} } } } }
 
+  // 注意：必须是可 new 的普通函数。引导 JS 里写的是 new JavaImporter(...)，
+  // 箭头函数没有 [[Construct]]，会抛 "JavaImporter is not a constructor"。
+  const JavaImporter = function JavaImporter(..._pkgs: unknown[]): Record<string, unknown> {
+    return { Jsoup, Connection: org.jsoup.Connection }
+  }
+
   return {
     java,
     cache,
@@ -202,7 +214,7 @@ export const buildLegadoGlobals = (ctx: {
     source: sourceApi,
     org,
     Packages,
-    JavaImporter: (_pkgs: unknown): Record<string, unknown> => ({ Jsoup, Connection: org.jsoup.Connection }),
+    JavaImporter,
     baseUrl: ctx.baseUrl,
     book: {},
     result: ctx.result,
@@ -228,14 +240,12 @@ export const isJsUrl = (url: string): boolean => {
  */
 export const evalJsUrl = (url: string, globals: Record<string, unknown>): string => {
   const i = url.indexOf('@js:')
-  let code = i < 0 ? url : url.slice(i + 4)
-  code = code.trim()
-  // 形态：eval(SCRIPT) —— 引导 JS 把脚本源码存进 cache，eval(SCRIPT) 要执行这段源码才得出域名。
-  // 剥掉 eval() 外壳，把里面的脚本当函数体跑（末尾裸表达式如 surl 即返回值）。
-  // 不能用 return (SCRIPT)：多语句包不进括号；也不能用 strict：脚本里有 with 语句。
-  if (/^eval\s*\(/.test(code) && code.endsWith(')')) {
-    code = code.slice(code.indexOf('(') + 1, -1).trim()
-  }
+  const code = (i < 0 ? url : url.slice(i + 4)).trim()
+  // [shuge] 不能剥掉外层 eval()。引导源的写法是两层：
+  //   header 里 cache.putMemory('yckdm', String.raw`<整段脚本>`) → 存的是脚本源码文本
+  //   sourceUrl 是 http@js:eval(String(cache.getFromMemory('yckdm'))) → 取出源码再 eval 才得到域名
+  // 剥掉外壳会变成 String(cache.getFromMemory(...))，拿回的是那段源码本身（911 字节的脚本文本），
+  // 当成 URL 去 fetch 必然失败。整段交给 eval 求值，两层都由 JS 自己处理。
   try {
     const keys = Object.keys(globals)
     // 当函数体执行。引导脚本末尾常是裸表达式（如 surl），需把它的值作为返回值——

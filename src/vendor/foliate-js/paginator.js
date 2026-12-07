@@ -216,6 +216,12 @@ const setStylesImportant = (el, styles) => {
 
 class View {
     #observer = new ResizeObserver(() => this.expand())
+    // [shuge] 只有 section 真正 load 完成到 destroy 之间才允许布局/测量。
+    // 换章时 #createView 先把新 View 挂上、iframe 还是 about:blank（无 body），
+    // 这期间容器 resize（系统小窗、系统栏收放）会触发 render()/expand()：
+    // 在空文档上排版 + 用**换章前的旧 anchor** 重锚，表现就是「翻到下一章又跳回
+    // 上一章开头」。对应上游 foliate-js #166 / #170 未合并的修法。
+    #ready = false
     #element = document.createElement('div')
     #iframe = document.createElement('iframe')
     #contentRange = document.createRange()
@@ -278,6 +284,8 @@ class View {
                 this.#contentRange.selectNodeContents(doc.body)
                 const layout = beforeRender?.({ vertical, rtl, background })
                 this.#iframe.style.display = 'block'
+                // [shuge] 从这里起文档才有 body，允许 render/expand 动手
+                this.#ready = true
                 this.render(layout)
                 this.#observer.observe(doc.body)
 
@@ -291,8 +299,11 @@ class View {
             this.#iframe.src = src
         })
     }
+    get ready() {
+        return this.#ready
+    }
     render(layout) {
-        if (!layout) return
+        if (!layout || !this.#ready) return
         this.#column = layout.flow !== 'scrolled'
         this.#layout = layout
         if (this.#column) this.columnize(layout)
@@ -380,6 +391,8 @@ class View {
         }
     }
     expand() {
+        // [shuge] 未 load 完 / 已 destroy 的 View 不测量，避免空文档上算出 NaN 尺寸
+        if (!this.#ready) return
         const { documentElement } = this.document
         if (this.#column) {
             const side = this.#vertical ? 'height' : 'width'
@@ -436,6 +449,8 @@ class View {
         return this.#overlayer
     }
     destroy() {
+        // [shuge] 拆掉的 View 不再参与布局：ResizeObserver 的回调可能晚一步到
+        this.#ready = false
         if (this.document) this.#observer.unobserve(this.document.body)
     }
 }
@@ -823,7 +838,15 @@ export class Paginator extends HTMLElement {
         if (this.scrolled && this.#views.size > 0)
             for (const [, v] of this.#views) v.render(layout)
         else this.#view.render(layout)
-        this.#scrollToAnchor(this.#anchor)
+        // [shuge] 只有负责定位的视图已经 load 完才重锚。换章的空窗期里
+        // （新 view 挂着、文档还没解析完）容器 resize 若重锚，用的还是
+        // 换章前的旧 anchor —— 系统小窗下 resize 频繁，正好命中这里。
+        const anchorView = this.scrolled
+            ? this.#primaryView ?? this.#view : this.#view
+        if (anchorView?.ready) this.#scrollToAnchor(this.#anchor)
+        else if (this.#anchor != null && typeof this.#anchor !== 'number')
+            // 诊断：换章空窗期的 resize 被跳过，留一条日志便于定位小窗问题
+            console.warn('[shuge] paginator: skip re-anchor while section loading')
     }
     get scrolled() {
         return this.getAttribute('flow') === 'scrolled'
@@ -1056,6 +1079,16 @@ export class Paginator extends HTMLElement {
         return this.#scrollToAnchor(anchor, select ? 'selection' : 'navigation')
     }
     async #scrollToAnchor(anchor, reason = 'anchor') {
+        // [shuge] 锚点可能还挂在已经被拆掉的旧章节文档上（换章瞬间的 resize /
+        // expand 回调晚到一步）。这类 anchor 一律丢弃：既不重锚，也不写进
+        // #anchor，否则会把读者拽回上一章开头。
+        if (anchor != null && typeof anchor !== 'number' && typeof anchor !== 'function') {
+            const node = anchor.startContainer ?? anchor
+            if (node && node.isConnected === false) {
+                console.warn(`[shuge] paginator: drop stale anchor (index=${this.#index})`)
+                return
+            }
+        }
         this.#anchor = anchor
         // [shuge] 连续滚动模式：分数锚点 = 主视图偏移 + 分数×主视图高度；
         // Range/Element 锚点先找到所属视图，再加上该视图在容器内的偏移

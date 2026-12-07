@@ -13,6 +13,13 @@ export type UiStyleKey = 'classic' | 'monet' | 'glass'
 export type FontKey = 'serif' | 'sans' | `custom:${string}`
 export type FlowKey = 'paginated' | 'scrolled'
 export type ShelfLayout = 'grid' | 'list'
+/**
+ * 排版模式。
+ * reader  = 阅读器排版：统一字体/字号/行距/对齐/缩进（覆盖书自己的样式）
+ * book    = 书版排版：保留出版方的字体、字号、对齐、缩进、行距等原样式，
+ *           只保证配色（主题底色/文字色）与图片不溢出，不劫持排版属性
+ */
+export type TypesetKey = 'reader' | 'book'
 /** 自动关联评分时优先信哪个站；auto = 谁评分人数多用谁 */
 export type RatingSource = 'auto' | 'douban' | 'weread'
 /**
@@ -23,6 +30,13 @@ export type RatingSource = 'auto' | 'douban' | 'weread'
  * 早期版本从「最近读的那本书的封面」取色，用户明确否掉了这条路，不再作为选项。
  */
 export type MonetSource = 'system' | 'manual' | 'image'
+/**
+ * 莫奈主色的色彩浓度（饱和度档位）。
+ * calm  = 素雅：primary chroma 锁死 36，官方 TonalSpot 的保守观感（发闷但耐看）
+ * vivid = 鲜艳：primary chroma = clamp(种子chroma, 36, 60)，跟着取色源走（m3e-canvas 画板那套）
+ * 两档算法骨架（HCT/CAM16/TonalPalette）完全一致，只差 chroma 跟不跟着种子走。
+ */
+export type MonetChroma = 'calm' | 'vivid'
 
 export interface ReaderSettings {
   scheme: SchemeKey
@@ -42,6 +56,8 @@ export interface ReaderSettings {
   justify: boolean
   indent: boolean
   flow: FlowKey
+  /** 排版模式：reader 统一版式 / book 保留出版方原样式 */
+  typeset: TypesetKey
   /** 书架呈现方式 */
   shelfLayout: ShelfLayout
   /** 网格列数，2–4 */
@@ -54,6 +70,8 @@ export interface ReaderSettings {
   showCardTags: boolean
   /** 莫奈主色的来源 */
   monetSource: MonetSource
+  /** 莫奈主色的色彩浓度：素雅(calm) / 鲜艳(vivid)，仅 uiStyle='monet' 时生效 */
+  monetChroma: MonetChroma
   /** 自选/图片取色得到的颜色，system 模式下作为取不到系统色时的兜底 */
   monetHex: string
   ratingSource: RatingSource
@@ -90,12 +108,14 @@ const DEFAULTS: ReaderSettings = {
   justify: true,
   indent: true,
   flow: 'paginated',
+  typeset: 'reader',
   shelfLayout: 'grid',
   shelfColumns: 2,
   showPercent: false,
   shelfTabs: true,
   showCardTags: true,
   monetSource: 'system',
+  monetChroma: 'vivid',
   monetHex: '#7c8f7a',
   ratingSource: 'auto',
   showReview: true,
@@ -113,7 +133,9 @@ const SCHEMES: SchemeKey[] = ['auto', 'light', 'dark']
 const STYLES: UiStyleKey[] = ['classic', 'monet', 'glass']
 const LAYOUTS: ShelfLayout[] = ['grid', 'list']
 const SOURCES: RatingSource[] = ['auto', 'douban', 'weread']
+const TYPESETS: TypesetKey[] = ['reader', 'book']
 const MONET_SOURCES: MonetSource[] = ['system', 'manual', 'image']
+const MONET_CHROMAS: MonetChroma[] = ['calm', 'vivid']
 
 const pick = <T extends string>(list: T[], v: unknown, fallback: T): T =>
   typeof v === 'string' && (list as string[]).includes(v) ? (v as T) : fallback
@@ -138,12 +160,16 @@ const migrate = (raw: Record<string, unknown>): Partial<ReaderSettings> => {
   out.uiStyle = pick(STYLES, out.uiStyle, 'classic')
   out.shelfLayout = pick(LAYOUTS, out.shelfLayout, 'grid')
   out.ratingSource = pick(SOURCES, out.ratingSource, 'auto')
+  /* [shuge] 排版模式：老存档没有该字段，默认「阅读器排版」，保持历史行为不变 */
+  out.typeset = pick(TYPESETS, out.typeset, 'reader')
   const cols = Number(out.shelfColumns)
   out.shelfColumns = Number.isFinite(cols) ? Math.min(4, Math.max(2, Math.round(cols))) : 2
   if (typeof out.showPercent !== 'boolean') out.showPercent = false
   if (typeof out.shelfTabs !== 'boolean') out.shelfTabs = true
   if (typeof out.showCardTags !== 'boolean') out.showCardTags = true
   out.monetSource = pick(MONET_SOURCES, out.monetSource, 'system')
+  /* [shuge] 色彩浓度：老存档没有该字段，默认「鲜艳」（跟取色源走），保持当前发布行为 */
+  out.monetChroma = pick(MONET_CHROMAS, out.monetChroma, 'vivid')
   if (typeof out.showReview !== 'boolean') out.showReview = true
   if (typeof out.importByRef !== 'boolean') out.importByRef = true
   /* [shuge] 文件夹扫描：老存档没有这几项；类型写坏时退回默认，别让设置页崩 */
@@ -296,7 +322,7 @@ export const SCHEME_LABELS: Record<SchemeKey, string> = {
 export const UI_STYLE_LABELS: Record<UiStyleKey, string> = {
   classic: '极简',
   monet: '原生',
-  glass: '液态玻璃（开发中）',
+  glass: '液态玻璃',
 }
 
 export const UI_STYLE_NOTES: Record<UiStyleKey, string> = {
@@ -315,6 +341,16 @@ export const MONET_SOURCE_NOTES: Record<MonetSource, string> = {
   system: '读手机壁纸的动态色，Android 12 以上有效',
   manual: '从下面的色板里挑一个主色',
   image: '用一张自己的图取主色',
+}
+
+export const MONET_CHROMA_LABELS: Record<MonetChroma, string> = {
+  calm: '素雅',
+  vivid: '鲜艳',
+}
+
+export const MONET_CHROMA_NOTES: Record<MonetChroma, string> = {
+  calm: '饱和度压低，接近官方 Material You 的保守观感，耐看不刺眼',
+  vivid: '饱和度跟着取色源走，强调色更鲜亮，接近 M3 Expressive',
 }
 
 export const RATING_SOURCE_LABELS: Record<RatingSource, string> = {

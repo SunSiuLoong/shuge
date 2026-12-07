@@ -167,14 +167,15 @@ export const familyOf = (key: FontKey, custom?: CustomFontRef | null): string =>
 
 /**
  * 注入到 foliate 渲染器 shadow DOM 内的样式。
- * 只做"阅读体验统一"该做的事，不改动书籍的结构与分页。
+ * reader 模式：统一"阅读体验"，用 !important 覆盖书自带的字体/字号/对齐/缩进/行距。
+ * book    模式：保留出版方原样式——只注册字体、保住配色与图片不溢出，
+ *              不劫持排版属性（family/size/line-height/weight/letter/indent/align），
+ *              让书自己的 CSS 生效。
  */
 export const buildReaderCSS = (s: ReaderSettings, custom?: CustomFontRef | null): string => {
   const theme = resolveTheme(s.theme)
   const p = READER_PALETTES[theme]
   const family = familyOf(s.fontFamily, custom)
-  const indent = s.indent ? '2em' : '0'
-  const align = s.justify ? 'justify' : 'start'
   const customFace =
     custom && s.fontFamily.startsWith('custom:')
       ? `@font-face {
@@ -186,7 +187,9 @@ export const buildReaderCSS = (s: ReaderSettings, custom?: CustomFontRef | null)
     }`
       : ''
 
-  return `
+  /* 字体注册 + 基础配色：两种模式共用。html 的底色/文字色强制成主题色，
+     否则书版模式下书自带白底会在夜读里刺眼、且首帧白闪 */
+  const base = `
     @namespace epub "http://www.idpf.org/2007/ops";
 
     @font-face {
@@ -200,10 +203,105 @@ export const buildReaderCSS = (s: ReaderSettings, custom?: CustomFontRef | null)
     ${customFace}
 
     html {
-      font-size: ${s.fontSize}px !important;
       background: ${p.bg} !important;
       color: ${p.text} !important;
       color-scheme: ${theme === 'night' ? 'dark' : 'light'};
+    }
+
+    body {
+      margin: 0 !important;
+      padding: 0 !important;
+      background: transparent !important;
+      color: ${p.text} !important;
+      text-rendering: optimizeLegibility;
+      -webkit-font-smoothing: antialiased;
+    }
+  `
+
+  /* 书版排版：保留出版方原样式。只约束图片/插图不撑破分栏、隐藏脚注弹层、
+     修竖排书被横排规则带偏的问题；不覆盖任何排版属性 */
+  if (s.typeset === 'book') {
+    return `
+      ${base}
+
+      html { font-size: ${s.fontSize}px !important; }
+
+      /* 滚动模式底栏是浮层，压在正文上，需撑高文档（见 reader 模式注释） */
+      ${s.flow === 'scrolled' ? "body::after { content: ''; display: block; height: 132px; }" : ''}
+
+      img, svg, video, audio, image {
+        max-width: 100% !important;
+        max-height: 88vh !important;
+        height: auto !important;
+        object-fit: contain;
+      }
+
+      figure, .illus, .illustration, .image, p.image {
+        margin: 1em 0 !important;
+        text-align: center !important;
+        break-inside: avoid;
+        page-break-inside: avoid;
+      }
+
+      figure img, .illus img, .illustration img { display: inline-block; }
+
+      figcaption {
+        margin-top: 0.5em !important;
+        font-size: 0.85em !important;
+        color: ${p.text2} !important;
+        text-align: center !important;
+        text-indent: 0 !important;
+      }
+
+      /* 竖排书：别被横排的居中/缩进规则带偏 */
+      body[style*='vertical'] p,
+      html[style*='vertical'] p {
+        text-indent: 0 !important;
+        text-align: start !important;
+      }
+
+      a, a:link, a:visited {
+        color: ${p.accent} !important;
+        text-decoration: none !important;
+      }
+
+      hr {
+        border: 0;
+        border-top: 1px solid ${p.line};
+        margin: 1.2em 0;
+      }
+
+      ::selection {
+        background: ${p.accent}33;
+      }
+
+      pre {
+        white-space: pre-wrap !important;
+        font-family: ui-monospace, Menlo, Consolas, monospace !important;
+      }
+
+      ruby rt, sub, sup {
+        font-size: 0.72em !important;
+        line-height: 1 !important;
+      }
+
+      aside[epub|type~='footnote'],
+      aside[epub|type~='endnote'],
+      aside[epub|type~='rearnote'] {
+        display: none;
+      }
+    `
+  }
+
+  /* 阅读器排版（原行为）：统一字体/字号/行距/对齐/缩进/字重/字距/段距 */
+  const indent = s.indent ? '2em' : '0'
+  const align = s.justify ? 'justify' : 'start'
+
+  return `
+    ${base}
+
+    html {
+      font-size: ${s.fontSize}px !important;
     }
 
     /* 滚动模式底栏是浮层，压在正文上。html/body 的 padding 会被 foliate 的
@@ -211,18 +309,12 @@ export const buildReaderCSS = (s: ReaderSettings, custom?: CustomFontRef | null)
     ${s.flow === 'scrolled' ? "body::after { content: ''; display: block; height: 132px; }" : ''}
 
     body {
-      margin: 0 !important;
-      padding: 0 !important;
-      background: transparent !important;
-      color: ${p.text} !important;
       font-family: ${family} !important;
       line-height: ${s.lineHeight} !important;
       /* [shuge] 字重/字间距（readest fontWeight / letterSpacing 对齐项）。
          内置宋体只有 400 一档，其他档位交给浏览器合成加粗/减淡 */
       font-weight: ${s.fontWeight} !important;
       letter-spacing: ${s.letterSpacing}em !important;
-      text-rendering: optimizeLegibility;
-      -webkit-font-smoothing: antialiased;
     }
 
     p, li, dd, dt, blockquote, td, th {

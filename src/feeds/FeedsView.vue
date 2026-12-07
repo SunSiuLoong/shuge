@@ -111,46 +111,61 @@ const hueOf = (name: string): number => {
 }
 
 /* ---- 名称滚动检测：溢出时加 marquee 动画 ---- */
-const gridEl = ref<HTMLElement | null>(null)
+// 注意：gridEl 绑在 v-for 里的 .fgrid 上，Vue 给的是元素数组而不是单个元素。
+// 之前按单个元素用，root.querySelectorAll 直接抛 TypeError，名称滚动从未生效。
+const gridEl = ref<HTMLElement | HTMLElement[] | null>(null)
 const checkOverflow = (): void => {
   nextTick(() => {
-    const root = gridEl.value
-    if (!root) return
-    for (const el of root.querySelectorAll<HTMLElement>('.fcell__name')) {
-      const inner = el.querySelector('.fcell__name-inner')
-      if (inner && inner.scrollWidth > el.clientWidth) {
-        el.classList.add('is-scrolling')
+    const v = gridEl.value
+    const roots = (Array.isArray(v) ? v : v ? [v] : []).filter(Boolean)
+    for (const root of roots) {
+      for (const el of root.querySelectorAll<HTMLElement>('.fcell__name')) {
+        const inner = el.querySelector('.fcell__name-inner')
+        if (inner && inner.scrollWidth > el.clientWidth) {
+          el.classList.add('is-scrolling')
+        }
       }
     }
   })
 }
 
-/* ---- 添加 / 导入 ---- */
-const addOpen = ref(false)
+/* ---- 导入 ---- */
 const importInput = ref<HTMLInputElement | null>(null)
+
+/** [shuge] 读文件文本：部分 Android WebView 里 file.text() 会因底层 blob 被回收而抛
+ *  NotReadableError，用 arrayBuffer + TextDecoder 兜底；顺手去掉 BOM（记事本存的文件常带） */
+const readTextFile = async (file: File): Promise<string> => {
+  let text: string
+  try {
+    text = await file.text()
+  } catch {
+    text = new TextDecoder('utf-8').decode(await file.arrayBuffer())
+  }
+  return text.replace(/^\uFEFF/, '')
+}
 
 const onImportFile = async (e: Event): Promise<void> => {
   const input = e.target as HTMLInputElement
   const file = input.files?.[0]
-  input.value = ''
   if (!file) return
   busy.value = true
   msg.value = ''
   try {
-    const text = await file.text()
+    // [shuge] 先把文件读完，最后再清 input.value：先清在某些 WebView 下会把 File 的底层 blob 释放掉
+    const text = await readTextFile(file)
     const added = await importFeedsJson(text)
     msg.value = `导入 ${added} 个源`
-    addOpen.value = false
   } catch (err) {
     msg.value = err instanceof Error ? err.message : '导入失败'
   } finally {
+    input.value = ''
     busy.value = false
   }
 }
 
 /** 解析 legado / 书阁格式的订阅源 JSON（数组，兼容 {rssSources:[...]} 包裹） */
 const importFeedsJson = async (text: string): Promise<number> => {
-  const data = JSON.parse(text) as unknown
+  const data = JSON.parse(text.replace(/^\uFEFF/, '')) as unknown
   const arr: unknown[] = Array.isArray(data)
     ? data
     : Array.isArray((data as { rssSources?: unknown[] })?.rssSources)
@@ -181,7 +196,9 @@ const importFeedsJson = async (text: string): Promise<number> => {
     await addFeed({
       name: String(r.sourceName ?? r.name ?? r.title ?? sourceUrl).trim(),
       sourceUrl,
-      homeUrl: optStr(r.homeUrl) || sourceUrl,
+      // JS 型 sourceUrl 不是真网址，别拿它当 homeUrl 补相对链接（补出来是错的），
+      // 交给拉取后的 finalUrl
+      homeUrl: isJsSourceUrl ? '' : optStr(r.homeUrl) || sourceUrl,
       iconUrl: optStr(r.sourceIcon ?? r.iconUrl ?? r.logoUrl),
       charset: optStr(r.charset),
       group: optStr(r.sourceGroup ?? r.group) || undefined,
@@ -197,6 +214,8 @@ const importFeedsJson = async (text: string): Promise<number> => {
     })
     added += 1
   }
+  // [shuge] 全部被跳过时说清原因，不再只显示「导入 0 个源」
+  if (added === 0) throw new Error(`文件里 ${arr.length} 个源都没有列表规则（ruleArticles / rules.list），无法导入`)
   await refreshFeeds()
   return added
 }
@@ -285,7 +304,6 @@ const runUrlImport = async (raw?: string): Promise<void> => {
     if (added > 0) {
       urlOpen.value = false
       urlInput.value = ''
-      addOpen.value = false
     }
   } catch (e) {
     urlMsg.value = e instanceof Error ? e.message : '导入失败'
@@ -440,8 +458,8 @@ const back = (): void => {
         <div v-if="loadingFeeds" class="feeds__empty">加载中…</div>
         <div v-else-if="!feeds.length" class="feeds__empty">
           <p>还没有订阅源</p>
-          <button class="btn btn--primary" type="button" @click="addOpen = true">
-            <Plus :size="16" :stroke-width="2" /> 添加订阅源
+          <button class="btn btn--primary" type="button" @click="navigate('/feeds/manage')">
+            <Settings2 :size="16" :stroke-width="2" /> 去订阅源管理添加
           </button>
         </div>
 
@@ -464,10 +482,6 @@ const back = (): void => {
               <span class="fcell__name">
                 <span class="fcell__name-inner">{{ f.name }}</span>
               </span>
-            </button>
-            <button class="fcell fcell--add" type="button" @click="addOpen = true">
-              <span class="fcell__icon fcell__icon--add"><Plus :size="22" :stroke-width="1.8" /></span>
-              <span class="fcell__name">添加</span>
             </button>
           </div>
         </div>
@@ -582,26 +596,7 @@ const back = (): void => {
       </div>
     </template>
 
-    <input ref="importInput" class="hidden" type="file" accept=".json,application/json" @change="onImportFile" />
-
-    <!-- 添加面板 -->
-    <Transition name="fade">
-      <div v-if="addOpen" class="mask" @click="addOpen = false">
-        <div class="sheet" @click.stop>
-          <p class="sheet__title">添加订阅源</p>
-          <button class="sheet__opt" type="button" @click="importInput?.click()">
-            <Import :size="18" :stroke-width="1.8" /> 导入 JSON 文件
-          </button>
-          <button class="sheet__opt" type="button" @click="addOpen = false; urlInput = ''; urlMsg = ''; urlOpen = true">
-            <Globe :size="18" :stroke-width="1.8" /> 链接在线导入
-          </button>
-          <button class="sheet__opt" type="button" @click="addOpen = false; aiOpen = true">
-            <Sparkles :size="18" :stroke-width="1.8" /> 贴网址 AI 生成
-          </button>
-          <button class="sheet__opt sheet__opt--ghost" type="button" @click="addOpen = false">取消</button>
-        </div>
-      </div>
-    </Transition>
+    <input ref="importInput" class="hidden" type="file" accept=".json,.txt,application/json,text/plain" @change="onImportFile" />
 
     <!-- AI 生成面板 -->
     <Transition name="fade">
@@ -827,14 +822,6 @@ const back = (): void => {
   0%, 15% { transform: translateX(0); }
   50%, 65% { transform: translateX(calc(-100% + 72px)); }
   100% { transform: translateX(0); }
-}
-.fcell__icon--add {
-  color: var(--text-3);
-  background: transparent;
-  border-style: dashed;
-}
-.fcell--add .fcell__name {
-  color: var(--text-3);
 }
 
 /* 文章流 */

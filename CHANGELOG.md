@@ -2,6 +2,47 @@
 
 版本号按打包顺序递增，同一版本在同一天内可能多次重打。技术细节与踩坑见 [`docs/decisions.md`](docs/decisions.md)。
 
+## v1.33.0 · 2026-12-07（书架/订阅源 UI 七项调整 + 搜索框交互重构 + 液态玻璃 + 莫奈取色重写 + 排版双模式）
+
+- **书架顶栏**：搜索与排序位置调换，搜索在左、排序在右。
+- **搜索框交互重构**：废下方弹出式搜索条，改为顶栏内向左延展的搜索框（`transform-origin: right`，从搜索按钮往左铺开，自动聚焦）。范围选择（书架/本地/社区）由三个并排按钮改为**内联小下拉**——原生 `<select>` 在安卓 WebView 强制弹底部对话框，故自绘按钮 + 正下方浮层，点外部收起。搜索层右侧自带关闭按钮（原来搜索层 `z-index` 铺满顶栏盖住切换钮导致关不掉、切换钮的 X 图标从层下透出闪一下，一并修掉）。
+- **书架统计浮块**：直接移除（本数/内存条延迟出现是转场规避手段，无法真正提前，按需求隐藏）。连带清掉 `footVisible`/`footTimer`/`totalSize`/`totalLabel` 全套逻辑与样式。
+- **订阅源页**：去掉每个分组后的加号单元格与「添加订阅源」面板，空状态改为跳「订阅源管理」；导入文件/在线导入/AI 生成只保留在管理页。
+- **我的页设置分类卡**：卡片底色掺淡强调色（深色 9%、浅色 7%），随莫奈取色走。
+- **设置返回层级**：二级分类返回直接退到进设置前的顶级页（我的/书架），跳过内容重复的一级分类列表层；硬件返回键同步改。
+- **液态玻璃三层折射**：`index.html` 加全局隐藏 SVG defs（`#lg-distort` feTurbulence+feDisplacementMap / `#lg-tint` feColorMatrix / `#lg-spec` feSpecularLighting）+ 背景光斑层，glass 主题装饰走真折射滤镜。
+- **三套主题重设计 + 莫奈取色重写**：`monet.ts` 逐函数移植 Google material-color-utilities 的 HCT/CAM16/TonalPalette/TonalSpot（+~900 行），三套外观全放开；`THIRD_PARTY_LICENSES.md` 附 Apache 2.0 全文（合规）。
+- **排版双模式**：新增阅读器排版/书版排版开关（`book` 模式不覆盖书自带字体字号行距，`reader` 模式维持统一版式）。
+- **跨章翻页修复**：`paginator.js` `#display` 返回 boolean、`#goTo` 沿方向跳过空章节，修「翻到下一章却跳回上一章开头」。
+
+## v1.32.0 · 2026-12-07（legado JS 全局桥接 + 引导源导入放行 + `@js:` URL 求值）
+
+- 新增 `src/feeds/jsapi.ts`：`buildLegadoGlobals()` 注入 legado JS 规则所需全套全局（`java`/`cookie`/`cache`/`source`/`Jsoup`/`Packages`/`JavaImporter`/`startBrowserAwait` 等），`cache.getFromMemory/putMemory` 走 module 级 `memoryStore`。
+- `evalJsUrl()` 识别 `http@js:` / `@js:` 前缀，剥 `eval()` 壳后 `return eval(code)` 捕获末尾裸表达式值。
+- 导入放行：JS 型 sourceUrl 无 `list` 也允许导入（原来被 `continue` 挡在门外）。
+- 修同步 XHR 设 timeout 抛错（`ajaxSync` 不设 timeout）。
+
+## v1.31.0 · 2026-12-07（健康检查逐段诊断 + 导出源）
+
+- `diagnoseListRule()` 逐段求值定位第一个命中 0 的段，失败源给精确原因（如「第 N 段「选择器」未命中（前 M 段命中，站点可能改版）」）。
+- 新增 `exportFeedsJson` 导出源为 legado JSON。
+
+## v1.30.x · 2026-12-07（引擎 `@` 链式语义重写 + 阅读页出口 + 属性 bug 修复）
+
+- **v1.30.0**：重写引擎 `@` 链式语义（`splitChain`/`evalChainField`/`resolveSelectorStep`/`parseIndexSuffix` 等全套，`&&`/`||`/`%%` 组合符、`class./tag./id./text./children` 前缀、索引语法）；文章阅读页右上角加「浏览器打开」「复制链接」按钮；`ruleArticles` 空时走标准 RSS/Atom 解析。
+- **v1.30.1**：修 `evalChainField` 属性取值 bug（`a@href` 的 href 之前被当 CSS 选择器查 `<href>` 标签，导致 ruleLink 全空、命中 0）；全部检查加进度显示（`检查中 N/M ok✓ fail✗`）。
+
+## v1.29.x · 2026-12-07（legado 格式适配 + 视频播放器）
+
+- **v1.29.0**：全面适配 legado 订阅源格式 + 订阅源页 UI 优化。
+- **v1.29.1**：文章视频补网页自带播放器（`<video>` 统一加 controls，data-src 等懒加载提升为真实 src，自适应宽度 + playsinline）。
+
+## v1.27.x–v1.28.x · 2026-12-06/07（订阅源管理 + 书架排序）
+
+- 源仓库作为特殊订阅源（`kind=repo`）；链接在线导入 + 源仓库深链接拉起；管理页加在线导入按钮；在线导入跟随 301 重定向。
+- 统一「我的」页与设置页为同一套编号分类列表；修设置返回来源页。
+- 书架排序加文件大小 + 正序/倒序 + 排序按钮 + 滚动位置保持；修内存浮块跳动。
+
 ## v1.26.0 · 2026-12-06（订阅源：三页导航 + 网页规则引擎 + 健康检查 + AI 生成）
 
 - **底部三页导航**：书架 / 订阅源 / 我的。设置迁到「我的」页，加「订阅源」功能开关（关掉即隐藏该 tab）。顶级页与 tabbar 包进 flex 列，书架统计条 / 批量条等 `fixed` 浮块加 `--tabbar-h` 让开 tabbar（`absolute` 元素相对 `.shelf` 定位、不加，避免重复偏移）。
