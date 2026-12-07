@@ -30,6 +30,8 @@ export interface FeedRules {
   published?: string
   /** 可选：封面图 */
   cover?: string
+  /** 可选：下一页链接规则（分页） */
+  nextPage?: string
 }
 
 /** 一个订阅源 */
@@ -47,6 +49,8 @@ export interface Feed {
   charset?: string
   /** 分组名，空 = 未分组 */
   group?: string
+  /** 自定义 HTTP 请求头（JSON 字符串，legado 的 header 字段） */
+  header?: string
   rules: FeedRules
   /** 源类型：normal=普通订阅源；repo=源仓库（文章流里列出其他订阅源链接，点击触发导入） */
   kind?: 'normal' | 'repo'

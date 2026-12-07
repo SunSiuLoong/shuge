@@ -116,7 +116,18 @@ export const fetchFeed = async (feed: Feed, relay?: string): Promise<FetchReport
   const base: FetchReport = { feedId: feed.id!, added: 0, updated: 0, hit: 0, ok: false }
   if (!feed.id) return { ...base, error: '源未入库' }
   try {
-    const res = await fetchUrl(feed.sourceUrl, { relay: relay ?? feedRelay.value })
+    // [shuge] 解析自定义 header（legado 的 header 字段，JSON 字符串）
+    let customHeaders: Record<string, string> | undefined
+    if (feed.header) {
+      try {
+        const h = JSON.parse(feed.header) as Record<string, string>
+        if (h && typeof h === 'object') customHeaders = h
+      } catch { /* 非 JSON 忽略 */ }
+    }
+    const res = await fetchUrl(feed.sourceUrl, {
+      relay: relay ?? feedRelay.value,
+      headers: customHeaders,
+    })
     if (!res.ok) {
       return { ...base, error: `HTTP ${res.status}${res.error ? ` · ${res.error}` : ''}` }
     }

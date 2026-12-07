@@ -74,10 +74,14 @@ export class FetchError extends Error {
  */
 export const fetchUrl = async (
   url: string,
-  opts: { relay?: string; timeout?: number } = {},
+  opts: { relay?: string; timeout?: number; headers?: Record<string, string> } = {},
 ): Promise<FetchResult> => {
   const timeout = opts.timeout ?? 15000
-  const headers = { 'User-Agent': UA, Accept: 'text/html,application/xhtml+xml,*/*' }
+  const headers: Record<string, string> = {
+    'User-Agent': UA,
+    Accept: 'text/html,application/xhtml+xml,*/*',
+    ...(opts.headers ?? {}),
+  }
 
   if (isNative()) {
     let cur = url

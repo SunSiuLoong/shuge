@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch, nextTick } from 'vue'
 import {
   ArrowLeft, Check, Globe, Import, Plus, RefreshCw,
   Search, Settings2, Sparkles, Trash2, ShieldAlert,
@@ -56,6 +56,7 @@ const healthLabel = (f: Feed): string => {
 const refreshFeeds = async (): Promise<void> => {
   feeds.value = await listFeeds()
   loadingFeeds.value = false
+  checkOverflow()
 }
 
 const loadCurrent = async (id: number): Promise<void> => {
@@ -98,6 +99,28 @@ const grouped = computed(() => {
 })
 
 const openFeed = (f: Feed): void => navigate(`/feeds/${f.id}`)
+
+/* ---- 图标配色：从名称哈希生成渐变色相 ---- */
+const hueOf = (name: string): number => {
+  let h = 0
+  for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) % 360
+  return h
+}
+
+/* ---- 名称滚动检测：溢出时加 marquee 动画 ---- */
+const gridEl = ref<HTMLElement | null>(null)
+const checkOverflow = (): void => {
+  nextTick(() => {
+    const root = gridEl.value
+    if (!root) return
+    for (const el of root.querySelectorAll<HTMLElement>('.fcell__name')) {
+      const inner = el.querySelector('.fcell__name-inner')
+      if (inner && inner.scrollWidth > el.clientWidth) {
+        el.classList.add('is-scrolling')
+      }
+    }
+  })
+}
 
 /* ---- 添加 / 导入 ---- */
 const addOpen = ref(false)
@@ -143,18 +166,20 @@ const importFeedsJson = async (text: string): Promise<number> => {
       list,
       title: String(r.ruleTitle ?? (r.rules as Record<string, unknown>)?.title ?? 'tag.a@text'),
       link: String(r.ruleLink ?? (r.rules as Record<string, unknown>)?.link ?? 'tag.a@href'),
-      summary: optStr(r.ruleSummary ?? (r.rules as Record<string, unknown>)?.summary),
+      summary: optStr(r.ruleDescription ?? r.ruleSummary ?? (r.rules as Record<string, unknown>)?.summary),
       content: optStr(r.ruleContent ?? (r.rules as Record<string, unknown>)?.content),
-      published: optStr(r.rulePublished ?? (r.rules as Record<string, unknown>)?.published),
-      cover: optStr(r.ruleCover ?? (r.rules as Record<string, unknown>)?.cover),
+      published: optStr(r.rulePubDate ?? r.rulePublished ?? (r.rules as Record<string, unknown>)?.published),
+      cover: optStr(r.ruleImage ?? r.ruleCover ?? (r.rules as Record<string, unknown>)?.cover),
+      nextPage: optStr(r.ruleNextPage ?? (r.rules as Record<string, unknown>)?.nextPage),
     }
     await addFeed({
-      name: String(r.name ?? r.title ?? sourceUrl).trim(),
+      name: String(r.sourceName ?? r.name ?? r.title ?? sourceUrl).trim(),
       sourceUrl,
       homeUrl: optStr(r.homeUrl) || sourceUrl,
-      iconUrl: optStr(r.iconUrl ?? r.logoUrl),
+      iconUrl: optStr(r.sourceIcon ?? r.iconUrl ?? r.logoUrl),
       charset: optStr(r.charset),
-      group: optStr(r.group) || undefined,
+      group: optStr(r.sourceGroup ?? r.group) || undefined,
+      header: optStr(r.header),
       rules,
       health: 'unknown',
       lastCheckAt: 0,
@@ -376,7 +401,7 @@ const back = (): void => {
 
         <div v-for="[g, list] in grouped" :key="g" class="fgroup">
           <p class="fgroup__name">{{ g }}</p>
-          <div class="fgrid">
+          <div ref="gridEl" class="fgrid">
             <button
               v-for="f in list"
               :key="f.id"
@@ -385,12 +410,14 @@ const back = (): void => {
               @click="openFeed(f)"
               @contextmenu.prevent="checkOne(f)"
             >
-              <span class="fcell__icon">
+              <span class="fcell__icon" :style="f.iconUrl ? {} : { background: `linear-gradient(135deg, hsl(${hueOf(f.name)}, 62%, 52%), hsl(${(hueOf(f.name) + 40) % 360}, 68%, 42%))` }">
                 <img v-if="f.iconUrl" :src="f.iconUrl" alt="" @error="($event.target as HTMLImageElement).style.display = 'none'" />
                 <span v-else class="fcell__initial">{{ initialOf(f.name) }}</span>
                 <i class="fcell__dot" :style="{ background: HEALTH_DOT[f.health] }" />
               </span>
-              <span class="fcell__name">{{ f.name }}</span>
+              <span class="fcell__name">
+                <span class="fcell__name-inner">{{ f.name }}</span>
+              </span>
             </button>
             <button class="fcell fcell--add" type="button" @click="addOpen = true">
               <span class="fcell__icon fcell__icon--add"><Plus :size="22" :stroke-width="1.8" /></span>
@@ -651,8 +678,8 @@ const back = (): void => {
 }
 .fgrid {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 14px 8px;
+  grid-template-columns: repeat(auto-fill, minmax(72px, 1fr));
+  gap: 16px 6px;
 }
 .fcell {
   display: flex;
@@ -661,12 +688,13 @@ const back = (): void => {
   gap: 6px;
   padding: 0;
   color: var(--text);
+  min-width: 0;
 }
 .fcell__icon {
   position: relative;
-  width: 56px;
-  height: 56px;
-  border-radius: 14px;
+  width: 54px;
+  height: 54px;
+  border-radius: 16px;
   background: var(--surface-2);
   border: 1px solid var(--line);
   display: flex;
@@ -681,14 +709,15 @@ const back = (): void => {
 }
 .fcell__initial {
   font-family: var(--font-serif);
-  font-size: 24px;
-  font-weight: 600;
-  color: var(--accent);
+  font-size: 22px;
+  font-weight: 700;
+  color: #fff;
+  text-shadow: 0 1px 3px rgba(0,0,0,0.18);
 }
 .fcell__dot {
   position: absolute;
-  right: 4px;
-  bottom: 4px;
+  right: 3px;
+  bottom: 3px;
   width: 10px;
   height: 10px;
   border-radius: 50%;
@@ -700,11 +729,27 @@ const back = (): void => {
 }
 .fcell__name {
   max-width: 100%;
-  font-size: 11.5px;
+  font-size: 11px;
   color: var(--text-2);
   overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
+  text-overflow: ellipsis;
+  line-height: 1.3;
+}
+.fcell__name-inner {
+  display: inline-block;
+}
+/* 溢出时滚动（marquee 来回） */
+.fcell__name.is-scrolling {
+  text-overflow: clip;
+}
+.fcell__name.is-scrolling .fcell__name-inner {
+  animation: nameScroll 6s ease-in-out infinite;
+}
+@keyframes nameScroll {
+  0%, 15% { transform: translateX(0); }
+  50%, 65% { transform: translateX(calc(-100% + 72px)); }
+  100% { transform: translateX(0); }
 }
 .fcell__icon--add {
   color: var(--text-3);
