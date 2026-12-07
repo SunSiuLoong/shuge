@@ -178,3 +178,48 @@ export const parseFeed = (feed: Feed, res: FetchResult): ParseResult => {
   })
   return { items: dedup, hit: dedup.length }
 }
+
+/**
+ * 正文 HTML 后处理：给视频补上网页自带播放器。
+ *
+ * 源站正文里的 <video> 常见两种「放不出来」：
+ *  1. 没有 controls 属性（源站靠自家 JS 控件播放，进 App 没脚本就是个死框）；
+ *  2. 真实地址挂在 data-src / data-original 等懒加载属性上，src 是空的。
+ * 这里统一：把懒加载地址提升为 src，并强制加 controls（网页自带播放器）。
+ */
+export const withNativePlayer = (html: string): string => {
+  if (!html || !/<video[\s>]/i.test(html)) return html
+  const doc = new DOMParser().parseFromString(`<body>${html}</body>`, 'text/html')
+  const body = doc.body
+  if (!body) return html
+  for (const v of Array.from(body.querySelectorAll('video'))) {
+    // 懒加载地址提升为真实 src
+    if (!v.getAttribute('src')) {
+      for (const attr of ['data-src', 'data-original', 'data-url', 'data-mp4']) {
+        const lazy = v.getAttribute(attr)
+        if (lazy) {
+          v.setAttribute('src', lazy)
+          break
+        }
+      }
+    }
+    // <source> 子元素同样处理
+    for (const s of Array.from(v.querySelectorAll('source'))) {
+      if (!s.getAttribute('src')) {
+        for (const attr of ['data-src', 'data-original', 'data-url']) {
+          const lazy = s.getAttribute(attr)
+          if (lazy) {
+            s.setAttribute('src', lazy)
+            break
+          }
+        }
+      }
+    }
+    // 网页自带播放器：controls + 竖屏内联播放
+    v.setAttribute('controls', '')
+    v.setAttribute('playsinline', '')
+    v.setAttribute('preload', 'metadata')
+    v.removeAttribute('autoplay')
+  }
+  return body.innerHTML
+}

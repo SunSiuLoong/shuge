@@ -12,7 +12,7 @@ import {
 import { checkHealth, checkAllFeeds, isStaleCheck } from './health'
 import { generateFromUrl, aiConfigured } from './ai'
 import { fetchUrl } from './fetch'
-import { initialOf } from './parse'
+import { initialOf, withNativePlayer } from './parse'
 import type { Feed, FeedItem, FeedHealth } from './types'
 import { useSwipe } from '../ui/swipe'
 import ConfirmDialog from '../ui/ConfirmDialog.vue'
@@ -335,6 +335,10 @@ const confirmDelete = async (): Promise<void> => {
 
 /* ---- 文章阅读 ---- */
 const reading = ref<FeedItem | null>(null)
+/** 正文 HTML：补上网页自带播放器（视频 controls + 懒加载地址提升） */
+const readingHtml = computed(() =>
+  reading.value?.content ? withNativePlayer(reading.value.content) : '',
+)
 const openItem = async (it: FeedItem): Promise<void> => {
   // 源仓库：点击订阅源链接 → 拉起在线导入（不打开文章）
   if (current.value?.kind === 'repo') {
@@ -628,7 +632,7 @@ const back = (): void => {
           <p class="reader__meta">
             {{ current?.name }}<span v-if="reading.publishedAt"> · {{ new Date(reading.publishedAt).toLocaleString() }}</span>
           </p>
-          <div v-if="reading.content" class="reader__content" v-html="reading.content" />
+          <div v-if="reading.content" class="reader__content" v-html="readingHtml" />
           <p v-else-if="reading.summary" class="reader__content">{{ reading.summary }}</p>
           <p v-else class="reader__content">（没有正文，点下面看原文）</p>
           <a v-if="reading.link" class="btn" :href="reading.link" target="_blank" rel="noopener">
@@ -1079,6 +1083,19 @@ const back = (): void => {
   max-width: 100%;
   height: auto;
   border-radius: 6px;
+}
+.reader__content :deep(video) {
+  width: 100%;
+  max-width: 100%;
+  height: auto;
+  border-radius: 8px;
+  background: #000;
+  margin: 10px 0;
+}
+.reader__content :deep(iframe) {
+  max-width: 100%;
+  border-radius: 8px;
+  margin: 10px 0;
 }
 
 .fade-enter-active,
