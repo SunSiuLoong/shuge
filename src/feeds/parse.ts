@@ -144,6 +144,14 @@ export const parseFeed = (feed: Feed, res: FetchResult): ParseResult => {
     return { items: [], hit: 0 }
   }
 
+  // 空列表规则 → 标准 RSS/Atom XML 解析
+  if (!rules.list.trim()) {
+    const rssItems = parseRssDefault(res.text, baseUrl, feed.id ?? 0, now)
+    if (rssItems.length > 0) {
+      return { items: rssItems, hit: rssItems.length }
+    }
+  }
+
   // JSON 型列表规则：先试 JSON
   if (isJsonRule(rules.list)) {
     const data = tryParseJson(res.text)
@@ -177,6 +185,84 @@ export const parseFeed = (feed: Feed, res: FetchResult): ParseResult => {
     return true
   })
   return { items: dedup, hit: dedup.length }
+}
+
+/**
+ * 标准 RSS/Atom XML 解析（RssParserDefault 语义）。
+ * 用于列表规则为空的订阅源。
+ */
+const parseRssDefault = (
+  text: string,
+  baseUrl: string,
+  feedId: number,
+  now: number,
+): FeedItem[] => {
+  const doc = new DOMParser().parseFromString(text, 'text/xml')
+  // RSS: <item>；Atom: <entry>
+  const items = doc.querySelectorAll('item, entry')
+  if (items.length === 0) return []
+
+  const result: FeedItem[] = []
+  for (const item of items) {
+    // 标题
+    const titleEl = item.querySelector('title')
+    const title = titleEl?.textContent?.trim() ?? ''
+
+    // 链接：RSS 用 <link> 文本，Atom 用 <link href="...">
+    let link = ''
+    const linkEl = item.querySelector('link')
+    if (linkEl) {
+      if (linkEl.getAttribute('href')) {
+        link = linkEl.getAttribute('href')!
+      } else {
+        link = linkEl.textContent?.trim() ?? ''
+      }
+    }
+
+    // 正文：RSS <description>，Atom <content> / <summary>
+    let content = ''
+    let summary = ''
+    const descEl = item.querySelector('description')
+    const contentEl = item.querySelector('content')
+    const summaryEl = item.querySelector('summary')
+    content = contentEl?.textContent?.trim() ?? descEl?.textContent?.trim() ?? ''
+    summary = summaryEl?.textContent?.trim() ?? descEl?.textContent?.trim() ?? ''
+
+    // 封面：enclosure[type^="image"] 或 <image><url>
+    let coverUrl = ''
+    const enclosure = item.querySelector('enclosure[type^="image"], enclosure')
+    if (enclosure) {
+      coverUrl = enclosure.getAttribute('url') ?? ''
+    }
+    if (!coverUrl) {
+      const imgEl = item.querySelector('image url, image')
+      coverUrl = imgEl?.textContent?.trim() ?? ''
+    }
+
+    // 时间：RSS <pubDate>，Atom <updated> / <published>
+    let publishedAt: number | undefined
+    const dateEl = item.querySelector('pubDate, updated, published')
+    if (dateEl) {
+      const t = Date.parse(dateEl.textContent?.trim() ?? '')
+      if (Number.isFinite(t)) publishedAt = t
+    }
+
+    const abs = absUrl(link, baseUrl)
+    if (!title && !abs) continue
+    result.push({
+      feedId,
+      guid: abs || title,
+      title: title || '(无标题)',
+      link: abs,
+      summary: summary || undefined,
+      content: content || undefined,
+      coverUrl: coverUrl ? absUrl(coverUrl, baseUrl) : undefined,
+      publishedAt,
+      read: false,
+      fetchedAt: now,
+    })
+  }
+  return result
 }
 
 /**

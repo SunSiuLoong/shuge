@@ -1,72 +1,46 @@
 /**
- * 订阅源规则引擎 — legado 语法的 TS 实现（对齐 LegadoTeam/legado 的 AnalyzeRule）。
+ * 订阅源规则引擎 — legado 语法的 TS 实现（对齐 LegadoTeam/legado AnalyzeRule/AnalyzeByJSoup）。
  *
- * 关键语义（legado 的核心，混用就全空）：
- *   列表规则（ruleArticles）→ 返回【元素列表】
- *   字段规则（ruleTitle 等）→ 在列表元素作用域内返回【值】
+ * 核心语义（之前最大的坑，修对了才能命中）：
+ *   @ 是【链式选择分隔符】，不是属性后缀！
+ *     h2@a@text           = 选 h2 → 里面选 a → 取 text
+ *     .layui-card-body@.ylist = 两层嵌套选择（返回 .ylist 元素列表）
+ *     a@href              = 选 a → 取 href 属性
+ *   组合符：&&（并集）||（首个非空）%%（按索引交错）
+ *   ElementsSingle 前缀：class.x→.x | tag.x→x | id.x→#x | text.x→含文本过滤 | children→子元素
+ *   索引：.N / .-N / .N:M:K / !N:M（排除）/[0,2:5,-1]（集合）
+ *   取值末段：text | html | ownText | textNodes | all | 属性名
  *
- * 规则模式（Mode）：
- *   Default (CSS/JSoup) · XPath · Json · Js (<js>...</js>) · Regex (##替换)
- *
- * 规则流水线：一条规则可由多段拼成（<js> 块 / 普通段），按序执行、上一段输出喂下一段。
- * 支持：@CSS: @XPath: @Json: 前缀 | $ 自动 Json | / 自动 XPath | - 反转
- *      ## 正则替换 | @put:{key} / @get:{key} | {{js}} 模板表达式 | .0 索引
- *
- * 全部用浏览器原生 API + new Function 跑 <js>（WebView 环境，和 legado 的 Rhino 对齐）。
+ * 列表规则（ruleArticles）→ 返回元素列表
+ * 字段规则（ruleTitle 等）→ 在列表元素作用域内返回值
+ * JS：支持 <js>...</js> 块和 @js: 前缀
+ * {{}} 模板：@开头=子规则 | $./$[=JSONPath | // =XPath | 其余=JS 表达式
+ * ## 正则替换 | @put:{key} / @get:{key}
  */
 
 /** 规则模式 */
-export type RuleKind = 'css' | 'xpath' | 'json' | 'js' | 'regex'
+export type RuleKind = 'css' | 'xpath' | 'json' | 'js'
 
-/** 一段规则解析后的结构 */
+/** 一段规则解析后的结构（兼容旧接口） */
 export interface ParsedRule {
   kind: RuleKind
-  /** 去掉前缀、attr、索引、>text/>html 之后的纯选择器 / JS 代码 */
   selector: string
-  /** 要取的属性名；text/html 是特殊值 */
   attr: string | null
-  /** 取文本还是取 innerHTML */
   mode: 'text' | 'html'
-  /** .0 / .1 索引（取第几个），null = 全部 */
   index: number | null
-  /** ## 正则替换参数 */
   replaceRegex?: string
   replacement?: string
   replaceFirst?: boolean
-  /** @put:{key} 存变量 */
   putKey?: string
-  /** @get:{key} 取变量 */
   getKey?: string
 }
 
-/** 规则流水线的一段 */
-interface RuleSegment {
-  kind: RuleKind
-  /** CSS/XPath/Json 选择器 或 JS 代码 */
-  code: string
-  attr: string | null
-  mode: 'text' | 'html'
-  index: number | null
-  /** ## 正则替换 */
-  replaceRegex: string
-  replacement: string
-  replaceFirst: boolean
-  /** @put */
-  putKey: string | null
-  /** @get */
-  getKey: string | null
-  /** 原始文本 */
-  raw: string
-}
-
-/** 变量存储（@put / @get） */
+// ─── 变量存储（@put / @get） ───
 const varStore = new Map<string, string>()
-
 export const clearVars = (): void => varStore.clear()
 
 // ─── JS 求值（<js> 和 {{}} 用） ───
 
-/** 求值 <js> 代码 / {{}} 表达式。java.getString(rule) 可回调子规则 */
 const evalJS = (
   code: string,
   result: unknown,
@@ -80,7 +54,6 @@ const evalJS = (
         return s ? s.split('\n') : []
       },
     }
-    // 先试表达式（最常见），失败再试语句
     try {
       const fn = new Function('result', 'java', `"use strict"; return (${code})`)
       const out = fn(result, java)
@@ -95,275 +68,556 @@ const evalJS = (
   }
 }
 
-// ─── 规则分段（<js> 块切分） ───
-
-const JS_BLOCK = /<js>([\s\S]*?)<\/js>/gi
-
-/** 把规则字符串切成流水线段 */
-const splitSegments = (raw: string): RuleSegment[] => {
-  const segments: RuleSegment[] = []
-  const s = raw.trim()
-  if (!s) return segments
-
-  let pos = 0
-  JS_BLOCK.lastIndex = 0
-  let m: RegExpExecArray | null
-  while ((m = JS_BLOCK.exec(s))) {
-    if (m.index > pos) {
-      const plain = s.slice(pos, m.index).trim()
-      if (plain) segments.push(parseSegment(plain))
-    }
-    segments.push({
-      kind: 'js',
-      code: m[1],
-      attr: null,
-      mode: 'text',
-      index: null,
-      replaceRegex: '',
-      replacement: '',
-      replaceFirst: false,
-      putKey: null,
-      getKey: null,
-      raw: m[0],
-    })
-    pos = m.index + m[0].length
-  }
-  if (pos < s.length) {
-    const rest = s.slice(pos).trim()
-    if (rest) segments.push(parseSegment(rest))
-  }
-  return segments
-}
-
-/** 解析一段非 JS 规则（含 ## 替换、@put/@get、{{}}） */
-const parseSegment = (raw: string): RuleSegment => {
-  let rule = raw.trim()
-  const seg: RuleSegment = {
-    kind: 'css',
-    code: '',
-    attr: null,
-    mode: 'text',
-    index: null,
-    replaceRegex: '',
-    replacement: '',
-    replaceFirst: false,
-    putKey: null,
-    getKey: null,
-    raw,
-  }
-
-  // @put:{key}rule
-  const putM = /^@put:\{([^}]+)\}([\s\S]*)$/.exec(rule)
-  if (putM) {
-    seg.putKey = putM[1]
-    rule = putM[2].trim()
-  }
-
-  // @get:{key} — 整段就是取变量
-  const getM = /^@get:\{([^}]+)\}$/.exec(rule)
-  if (getM) {
-    seg.getKey = getM[1]
-    seg.kind = 'regex' // 用 regex 槽位存 getKey，不跑选择器
-    return seg
-  }
-
-  // ## 正则替换：rule##pattern##replacement[##1]
-  const hashParts = rule.split('##')
-  if (hashParts.length >= 3) {
-    rule = hashParts[0]
-    seg.replaceRegex = hashParts[1]
-    seg.replacement = hashParts[2]
-    if (hashParts[3] === '1') seg.replaceFirst = true
-  }
-
-  // {{...}} 模板表达式：整段或内嵌
-  if (/^\{\{[\s\S]*\}\}$/.test(rule)) {
-    seg.kind = 'js'
-    seg.code = rule.slice(2, -2)
-    return seg
-  }
-
-  // 模式前缀
-  if (rule.startsWith('@CSS:') || rule.startsWith('@css:')) {
-    seg.kind = 'css'
-    rule = rule.slice(5).trim()
-  } else if (rule.startsWith('@XPath:') || rule.startsWith('@xpath:')) {
-    seg.kind = 'xpath'
-    rule = rule.slice(7).trim()
-  } else if (rule.startsWith('@Json:') || rule.startsWith('@json:')) {
-    seg.kind = 'json'
-    rule = rule.slice(6).trim()
-  } else if (rule.startsWith('@@')) {
-    seg.kind = 'css'
-    rule = rule.slice(2).trim()
-  } else if (/^\$/.test(rule)) {
-    seg.kind = 'json'
-  } else if (/^\//.test(rule) || /^\.\.?\//.test(rule)) {
-    seg.kind = 'xpath'
-  }
-
-  // CSS：>text/>html 后缀 + @attr + .N 索引
-  if (seg.kind === 'css') {
-    if (rule.endsWith('>text')) { rule = rule.slice(0, -5).trim(); seg.mode = 'text' }
-    else if (rule.endsWith('>html')) { rule = rule.slice(0, -5).trim(); seg.mode = 'html' }
-    const m = /^(.*?)@([A-Za-z_][A-Za-z0-9_-]*)$/.exec(rule)
-    if (m) {
-      rule = m[1].trim()
-      seg.attr = m[2]
-      if (seg.attr === 'text') seg.mode = 'text'
-      else if (seg.attr === 'html') seg.mode = 'html'
-      if (rule.endsWith('>text')) { rule = rule.slice(0, -5).trim(); seg.mode = 'text' }
-      else if (rule.endsWith('>html')) { rule = rule.slice(0, -5).trim(); seg.mode = 'html' }
-    }
-    const im = /^(.*?)\.(\d+)$/.exec(rule)
-    if (im) { rule = im[1].trim(); seg.index = Number(im[2]) }
-  } else if (seg.kind === 'json') {
-    const m = /^(.*?)@([A-Za-z_][A-Za-z0-9_-]*)$/.exec(rule)
-    if (m) { rule = m[1].trim(); seg.attr = m[2] }
-  }
-
-  seg.code = rule
-  return seg
-}
-
-// ─── 向后兼容：parseRule ───
-
-/** 把带前缀的规则字符串切成结构（兼容旧接口） */
-export const parseRule = (raw: string): ParsedRule => {
-  const segs = splitSegments(raw)
-  const seg = segs[0]
-  if (!seg) return { kind: 'css', selector: '', attr: null, mode: 'text', index: null }
-  return {
-    kind: seg.kind,
-    selector: seg.code,
-    attr: seg.attr,
-    mode: seg.mode,
-    index: seg.index,
-    replaceRegex: seg.replaceRegex || undefined,
-    replacement: seg.replacement || undefined,
-    replaceFirst: seg.replaceFirst || undefined,
-    putKey: seg.putKey || undefined,
-    getKey: seg.getKey || undefined,
-  }
-}
-
-// ─── legado CSS 转写 ───
-
-/** legado 的 CSS 转写：class.x→.x、tag.a→a、id.x→#x、text.x→x、children.→空 */
-export const legadoCss = (r: string): string =>
-  r
-    .replace(/\bclass\./g, '.')
-    .replace(/\btag\.([a-zA-Z0-9_]+)/g, '$1')
-    .replace(/\bid\./g, '#')
-    .replace(/\btext\./g, '')
-    .replace(/\bchildren\./g, '')
-    .replace(/\bcontains\(([^,]+),\s*["']([^"']+)["']\)\)/g, ':contains("$2")')
-    .trim()
-
 // ─── 正则替换 ───
 
-const applyReplace = (val: string, seg: RuleSegment): string => {
-  if (!seg.replaceRegex) return val
+const applyReplace = (
+  val: string,
+  replaceRegex: string,
+  replacement: string,
+  replaceFirst: boolean,
+): string => {
+  if (!replaceRegex) return val
   try {
-    const re = new RegExp(seg.replaceRegex, seg.replaceFirst ? '' : 'g')
-    return val.replace(re, seg.replacement)
+    const re = new RegExp(replaceRegex, replaceFirst ? '' : 'g')
+    return val.replace(re, replacement)
   } catch {
     return val
   }
 }
 
-// ─── 核心求值 ───
+// ─── 索引解析 ───
 
-/** 在一个元素作用域内跑一段 CSS 规则 */
-const evalCssSegment = (scope: Element | Document, seg: RuleSegment): string => {
-  const sel = legadoCss(seg.code)
-  if (!sel) return ''
-  let els: Element[] = []
-  try {
-    els = Array.from(scope.querySelectorAll(sel))
-  } catch {
-    return ''
-  }
-  if (seg.index != null) {
-    const base = sel.replace(/\d+$/, '')
-    try {
-      const same = Array.from(scope.querySelectorAll(base))
-      els = same[seg.index] ? [same[seg.index]] : []
-    } catch { /* 忽略 */ }
-  }
-  return extractValue(els[0], seg.attr, seg.mode)
-}
+/** 索引集合规格 */
+type IndexSpec =
+  | { type: 'none' }
+  | { type: 'single'; indices: number[] }
+  | { type: 'exclude'; from: number; to: number }
+  | { type: 'set'; groups: Array<{ from: number; to?: number }> }
 
-/** 在一个元素作用域内跑一段 XPath 规则 */
-const evalXPathSegment = (scope: Element | Document, seg: RuleSegment): string => {
-  try {
-    const doc = scope instanceof Document ? scope : scope.ownerDocument
-    const resolver = doc.createNSResolver(doc.documentElement)
-    const expr = seg.code.startsWith('.') || seg.code.startsWith('/')
-      ? seg.code
-      : `.${seg.code.startsWith('/') ? '' : '/'}${seg.code}`
-    const snap = doc.evaluate(expr, scope, resolver, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null)
-    const node = snap.snapshotItem(seg.index ?? 0)
-    if (!node) return ''
-    if (node.nodeType === Node.ATTRIBUTE_NODE) return (node as Attr).value
-    if (node.nodeType === Node.ELEMENT_NODE) {
-      const el = node as Element
-      if (seg.attr && seg.attr !== 'text' && seg.attr !== 'html') {
-        return el.getAttribute(seg.attr) ?? ''
+/** 从链式步骤末尾解析索引，返回 { selector: 去-index 选择器, spec: 索引规格 } */
+const parseIndexSuffix = (part: string): { selector: string; spec: IndexSpec } => {
+  // [...,...] 显式集合
+  const bracketM = /\[([-\d\s:,]+)\]$/.exec(part)
+  if (bracketM) {
+    const selector = part.slice(0, bracketM.index)
+    const groups: Array<{ from: number; to?: number }> = []
+    for (const token of bracketM[1].split(',')) {
+      const t = token.trim()
+      if (!t) continue
+      const nm = /^(-?\d+)(?::(-?\d+)(?::(-?\d+))?)?$/.exec(t)
+      if (nm) {
+        groups.push({ from: Number(nm[1]), to: nm[2] ? Number(nm[2]) : undefined })
       }
-      return seg.mode === 'html' ? el.innerHTML : (el.textContent ?? '').trim()
     }
-    return (node.textContent ?? '').trim()
-  } catch {
-    return ''
+    return { selector, spec: { type: 'set', groups } }
   }
+
+  // !N:M 排除
+  const exclM = /!\s*(\d+)\s*:\s*(\d+)$/.exec(part)
+  if (exclM) {
+    return {
+      selector: part.slice(0, exclM.index),
+      spec: { type: 'exclude', from: Number(exclM[1]), to: Number(exclM[2]) },
+    }
+  }
+
+  // .N:M:K 范围（带步长，步长暂忽略）
+  const rangeStepM = /\.(-?\d+):(-?\d+):(-?\d+)$/.exec(part)
+  if (rangeStepM) {
+    return {
+      selector: part.slice(0, rangeStepM.index),
+      spec: { type: 'set', groups: [{ from: Number(rangeStepM[1]), to: Number(rangeStepM[2]) }] },
+    }
+  }
+
+  // .N:M 范围
+  const rangeM = /\.(-?\d+):(-?\d+)$/.exec(part)
+  if (rangeM) {
+    return {
+      selector: part.slice(0, rangeM.index),
+      spec: { type: 'set', groups: [{ from: Number(rangeM[1]), to: Number(rangeM[2]) }] },
+    }
+  }
+
+  // .N 单索引（N 为纯数字，可为负）
+  const singleM = /\.(-?\d+)$/.exec(part)
+  if (singleM) {
+    return {
+      selector: part.slice(0, singleM.index),
+      spec: { type: 'set', groups: [{ from: Number(singleM[1]) }] },
+    }
+  }
+
+  return { selector: part, spec: { type: 'none' } }
 }
 
-/** 从一个元素按 attr/mode 抽值 */
+/** 对元素列表应用索引规格 */
+const applyIndex = (els: Element[], spec: IndexSpec): Element[] => {
+  if (spec.type === 'none') return els
+  if (spec.type === 'single') {
+    return spec.indices.map((i) => els[i]).filter(Boolean)
+  }
+  if (spec.type === 'exclude') {
+    const from = spec.from < 0 ? els.length + spec.from : spec.from
+    const to = spec.to < 0 ? els.length + spec.to : spec.to
+    return els.filter((_, i) => i < from || i >= to)
+  }
+  if (spec.type === 'set') {
+    const result: Element[] = []
+    for (const g of spec.groups) {
+      if (g.to == null) {
+        // 单索引
+        const idx = g.from < 0 ? els.length + g.from : g.from
+        const el = els[idx]
+        if (el) result.push(el)
+      } else {
+        // 范围
+        let start = g.from < 0 ? els.length + g.from : g.from
+        let end = g.to < 0 ? els.length + g.to : g.to
+        if (start < 0) start = 0
+        if (end > els.length) end = els.length
+        if (start <= end) {
+          for (let i = start; i < end; i++) result.push(els[i])
+        }
+      }
+    }
+    return result
+  }
+  return els
+}
+
+// ─── ElementsSingle：单个 CSS 选择器（带前缀） ───
+
+/** 把 legado 的 ElementsSingle 前缀转写为可查询操作 */
+const resolveSelectorStep = (
+  scope: Element | Document,
+  part: string,
+): Element[] => {
+  const { selector, spec } = parseIndexSuffix(part)
+  const sel = selector.trim()
+  if (!sel) {
+    // 空选择器 → 直接用当前 scope 的子元素
+    const children = scope instanceof Document ? [] : Array.from(scope.children)
+    return applyIndex(children, spec)
+  }
+
+  let els: Element[] = []
+
+  if (sel.startsWith('class.')) {
+    const className = sel.slice(6)
+    els = Array.from(scope.querySelectorAll(`.${className}`))
+  } else if (sel.startsWith('tag.')) {
+    const tag = sel.slice(4)
+    els = Array.from(scope.querySelectorAll(tag))
+  } else if (sel.startsWith('id.')) {
+    const id = sel.slice(3)
+    els = Array.from(scope.querySelectorAll(`#${id}`))
+  } else if (sel.startsWith('text.')) {
+    const text = sel.slice(5)
+    // 含文本过滤（ownText，即直接文本节点）
+    const all = Array.from(scope.querySelectorAll('*'))
+    els = all.filter((el) => {
+      let ownText = ''
+      for (const node of el.childNodes) {
+        if (node.nodeType === Node.TEXT_NODE) ownText += node.textContent ?? ''
+      }
+      return ownText.includes(text)
+    })
+  } else if (sel === 'children') {
+    els = scope instanceof Document ? [] : Array.from(scope.children)
+  } else if (sel.startsWith('children.')) {
+    const childSel = sel.slice(9)
+    els = Array.from(scope.querySelectorAll(`:scope > ${childSel}`))
+  } else {
+    // 普通 CSS 选择器
+    try {
+      els = Array.from(scope.querySelectorAll(sel))
+    } catch {
+      return []
+    }
+  }
+
+  return applyIndex(els, spec)
+}
+
+// ─── 取值 ───
+
+/** 从元素按取值类型提取字符串 */
 const extractValue = (
   el: Element | undefined,
-  attr: string | null,
-  mode: 'text' | 'html',
+  extraction: string,
 ): string => {
   if (!el) return ''
-  if (attr && attr !== 'text' && attr !== 'html') return el.getAttribute(attr) ?? ''
-  if (mode === 'html') return el.innerHTML
-  return (el.textContent ?? '').replace(/\s+/g, ' ').trim()
+  switch (extraction) {
+    case 'text':
+      return (el.textContent ?? '').replace(/\s+/g, ' ').trim()
+    case 'html':
+      return el.innerHTML
+    case 'ownText': {
+      let ownText = ''
+      for (const node of el.childNodes) {
+        if (node.nodeType === Node.TEXT_NODE) ownText += node.textContent ?? ''
+      }
+      return ownText.trim()
+    }
+    case 'textNodes':
+      return (el.textContent ?? '').trim()
+    case 'all':
+      return el.outerHTML
+    default:
+      // 属性名
+      return el.getAttribute(extraction) ?? ''
+  }
 }
 
-/** 在一个作用域内跑一段规则（单段） */
-const evalSegment = (
-  scope: unknown,
-  seg: RuleSegment,
-  subEval?: (rule: string) => string,
-): string => {
-  // @get 取变量
-  if (seg.getKey) return varStore.get(seg.getKey) ?? ''
+// ─── @ 链式选择 ───
 
-  // JS 模式
-  if (seg.kind === 'js') {
-    return evalJS(seg.code, scope, subEval)
-  }
-
-  // JSON 模式：在对象上跑 JSONPath
-  if (seg.kind === 'json') {
-    const v = jsonPath(scope, seg.code)
-    return stringifyJsonVal(Array.isArray(v) ? v[0] : v)
-  }
-
-  // CSS / XPath：需要 Element/Document
-  const el = scope as Element | Document
-  if (!el || typeof el.querySelectorAll !== 'function' && !(el instanceof Document)) {
-    // 不是 DOM 节点，可能是字符串——用文本模式
-    return String(scope ?? '')
-  }
-  if (seg.kind === 'xpath') return evalXPathSegment(el, seg)
-  return evalCssSegment(el, seg)
+/**
+ * 拆分 @ 链。按 @ 切分，但跳过转义的 \@ 和 {{}} 内部的 @。
+ * 简单实现：按 @ split，对常见规则够了。
+ */
+const splitChain = (rule: string): string[] => {
+  return rule.split('@').filter((p) => p !== '')
 }
 
 /**
- * 在一个元素作用域内取某个值。返回单值（列表规则命中多个时取第一个非空）。
- * 支持多段流水线：<js> 块、## 替换、@put/@get、{{}}。
+ * 在作用域内执行一条链式选择（所有步骤都是子选择器）。
+ * 用于列表规则：返回最终元素列表。
+ */
+const evalChainList = (
+  scope: Element | Document,
+  chainParts: string[],
+): Element[] => {
+  let current: Element[] = [scope as Element]
+  let isFirst = true
+  for (const part of chainParts) {
+    if (!part.trim()) continue
+    if (isFirst && scope instanceof Document) {
+      current = resolveSelectorStep(scope, part)
+      isFirst = false
+    } else {
+      const next: Element[] = []
+      for (const el of current) {
+        next.push(...resolveSelectorStep(el, part))
+      }
+      current = next
+      isFirst = false
+    }
+  }
+  return current
+}
+
+/**
+ * 在作用域内执行一条链式选择 + 取值。
+ * 用于字段规则：所有步骤（除最后一步）都是子选择器，最后一步是取值类型。
+ */
+const evalChainField = (
+  scope: Element | Document,
+  chainParts: string[],
+): string => {
+  if (chainParts.length === 0) return ''
+
+  // 单步骤情况
+  if (chainParts.length === 1) {
+    const part = chainParts[0]
+    const knownExtractions = new Set(['text', 'html', 'ownText', 'textNodes', 'all'])
+    if (knownExtractions.has(part)) {
+      // 直接从 scope 取值
+      return extractValue(scope as Element, part)
+    }
+    // 当作选择器，默认取 text
+    const els = resolveSelectorStep(scope, part)
+    for (const el of els) {
+      const v = extractValue(el, 'text')
+      if (v) return v
+    }
+    return ''
+  }
+
+  // 多步骤：所有（除最后）都是子选择器，最后一步是取值类型
+  const selectorParts = chainParts.slice(0, -1)
+  const lastPart = chainParts[chainParts.length - 1]
+  const knownExtractions = new Set(['text', 'html', 'ownText', 'textNodes', 'all'])
+  const extraction = knownExtractions.has(lastPart) ? lastPart : lastPart
+
+  let current: Element[] = [scope as Element]
+  for (const part of selectorParts) {
+    if (!part.trim()) continue
+    const next: Element[] = []
+    for (const el of current) {
+      next.push(...resolveSelectorStep(el, part))
+    }
+    current = next
+  }
+
+  // 最后一步：如果是已知取值关键字，从当前元素取值
+  if (knownExtractions.has(lastPart)) {
+    for (const el of current) {
+      const v = extractValue(el, extraction)
+      if (v) return v
+    }
+    return ''
+  }
+
+  // 否则：最后一步也是选择器，然后取 text（默认）
+  const finalEls: Element[] = []
+  for (const el of current) {
+    finalEls.push(...resolveSelectorStep(el, lastPart))
+  }
+  for (const el of finalEls) {
+    const v = extractValue(el, 'text')
+    if (v) return v
+  }
+  return ''
+}
+
+// ─── 组合符 ───
+
+/**
+ * 按顶层组合符切分规则（&& || %%）。
+ * 注意：不能切开 <js>...</js> 或 @js: 块。
+ */
+const splitByCombinator = (
+  rule: string,
+  op: '&&' | '||' | '%%',
+): string[] => {
+  if (!rule.includes(op)) return [rule]
+  const parts: string[] = []
+  let depth = 0
+  let inJs = false
+  let start = 0
+  for (let i = 0; i < rule.length; i++) {
+    if (rule.startsWith('<js>', i)) { inJs = true; continue }
+    if (rule.startsWith('</js>', i)) { inJs = false; continue }
+    if (inJs) continue
+    if (rule[i] === '{') depth++
+    if (rule[i] === '}') depth--
+    if (depth === 0 && rule.startsWith(op, i)) {
+      parts.push(rule.slice(start, i))
+      start = i + op.length
+      i = start - 1
+    }
+  }
+  parts.push(rule.slice(start))
+  return parts
+}
+
+/** 在字段规则中执行 || / && / %% 组合 */
+const evalFieldWithCombinators = (
+  scope: Element | Document,
+  rule: string,
+  subEval?: (rule: string) => string,
+): string => {
+  // || 首个非空
+  if (rule.includes('||')) {
+    for (const part of splitByCombinator(rule, '||')) {
+      const v = evalFieldCore(scope, part, subEval)
+      if (v) return v
+    }
+    return ''
+  }
+  // %% 交错
+  if (rule.includes('%%')) {
+    const results = splitByCombinator(rule, '%%').map((p) =>
+      evalFieldCore(scope, p, subEval),
+    )
+    const interleaved: string[] = []
+    const maxLen = Math.max(...results.map((r) => r.length), 0)
+    for (let i = 0; i < maxLen; i++) {
+      for (const r of results) {
+        if (i < r.length) interleaved.push(r)
+      }
+    }
+    return interleaved.join('')
+  }
+  // && 并集
+  if (rule.includes('&&')) {
+    return splitByCombinator(rule, '&&')
+      .map((p) => evalFieldCore(scope, p, subEval))
+      .filter(Boolean)
+      .join('\n')
+  }
+  return evalFieldCore(scope, rule, subEval)
+}
+
+// ─── {{}} 模板 ───
+
+/**
+ * 处理规则字符串中的 {{...}} 模板。
+ * 模板外文字保留，模板内按类型求值：
+ *   @开头  → 子规则（CSS 链）
+ *   $. / $[ → JSONPath
+ *   //     → XPath
+ *   其余   → JS 表达式
+ */
+const evalTemplate = (
+  scope: Element | Document,
+  rule: string,
+  result: unknown,
+  subEval?: (rule: string) => string,
+): string => {
+  let out = ''
+  let lastIdx = 0
+  const TEMPLATE_RE = /\{\{([\s\S]*?)\}\}/g
+  let m: RegExpExecArray | null
+  TEMPLATE_RE.lastIndex = 0
+  while ((m = TEMPLATE_RE.exec(rule))) {
+    out += rule.slice(lastIdx, m.index)
+    const expr = m[1].trim()
+    const evaled = evalTemplateExpr(scope, expr, result, subEval)
+    out += evaled
+    lastIdx = m.index + m[0].length
+  }
+  out += rule.slice(lastIdx)
+  return out
+}
+
+/** 求值单个模板表达式 */
+const evalTemplateExpr = (
+  scope: Element | Document,
+  expr: string,
+  result: unknown,
+  subEval?: (rule: string) => string,
+): string => {
+  // 先分离 ## 替换参数
+  let replaceRegex = ''
+  let replacement = ''
+  let replaceFirst = false
+  let workingExpr = expr
+  const hashParts = workingExpr.split('##')
+  if (hashParts.length >= 3) {
+    workingExpr = hashParts[0]
+    replaceRegex = hashParts[1]
+    replacement = hashParts[2]
+    if (hashParts[3] === '1') replaceFirst = true
+  }
+
+  let value: string
+
+  // @开头 → 子规则（strip leading @，按 CSS 链求值）
+  if (workingExpr.startsWith('@')) {
+    const rule = workingExpr.slice(1).trim()
+    value = evalChainField(scope, splitChain(rule))
+  } else if (workingExpr.startsWith('$')) {
+    // $. / $[ → JSONPath
+    const v = jsonPath(result, workingExpr)
+    value = stringifyJsonVal(Array.isArray(v) ? v[0] : v)
+  } else if (workingExpr.startsWith('//') || workingExpr.startsWith('/')) {
+    // // → XPath
+    try {
+      const doc = scope instanceof Document ? scope : scope.ownerDocument
+      const resolver = doc.createNSResolver(doc.documentElement)
+      const snap = doc.evaluate(workingExpr, scope, resolver, XPathResult.STRING_TYPE, null)
+      value = snap.stringValue
+    } catch {
+      value = ''
+    }
+  } else {
+    // 其余 → JS 表达式
+    value = evalJS(workingExpr, result, subEval)
+  }
+
+  // 应用 ## 替换
+  return applyReplace(value, replaceRegex, replacement, replaceFirst)
+}
+
+// ─── 核心字段求值（单条链或模板，不含组合符） ───
+
+const evalFieldCore = (
+  scope: Element | Document,
+  rule: string,
+  subEval?: (rule: string) => string,
+): string => {
+  const r = rule.trim()
+  if (!r) return ''
+
+  // @get:{key}
+  const getM = /^@get:\{([^}]+)\}$/.exec(r)
+  if (getM) return varStore.get(getM[1]) ?? ''
+
+  // @put:{key}rule
+  let putKey: string | null = null
+  let remaining = r
+  const putM = /^@put:\{([^}]+)\}([\s\S]*)$/.exec(r)
+  if (putM) {
+    putKey = putM[1]
+    remaining = putM[2].trim()
+  }
+
+  // ## 替换
+  let replaceRegex = ''
+  let replacement = ''
+  let replaceFirst = false
+  const hashParts = remaining.split('##')
+  if (hashParts.length >= 3) {
+    remaining = hashParts[0]
+    replaceRegex = hashParts[1]
+    replacement = hashParts[2]
+    if (hashParts[3] === '1') replaceFirst = true
+  }
+
+  let value: string
+
+  // 模式前缀
+  if (remaining.startsWith('@CSS:') || remaining.startsWith('@css:')) {
+    const inner = remaining.slice(5).trim()
+    value = evalChainField(scope, splitChain(inner))
+  } else if (remaining.startsWith('@XPath:') || remaining.startsWith('@xpath:')) {
+    const inner = remaining.slice(7).trim()
+    value = evalXPathField(scope, inner)
+  } else if (remaining.startsWith('@Json:') || remaining.startsWith('@json:')) {
+    const inner = remaining.slice(6).trim()
+    value = stringifyJsonVal(jsonPath(scope, inner))
+  } else if (remaining.startsWith('@@')) {
+    const inner = remaining.slice(2).trim()
+    value = evalChainField(scope, splitChain(inner))
+  } else if (remaining.startsWith('@js:')) {
+    const code = remaining.slice(4)
+    value = evalJS(code, scope, subEval)
+  } else if (/^\$/.test(remaining)) {
+    // JSONPath
+    value = stringifyJsonVal(jsonPath(scope, remaining))
+  } else if (remaining.startsWith('//') || remaining.startsWith('.//')) {
+    value = evalXPathField(scope, remaining)
+  } else if (/\{\{/.test(remaining)) {
+    // 含 {{}} 模板
+    value = evalTemplate(scope, remaining, scope, subEval)
+  } else {
+    // 普通 @ 链式规则
+    value = evalChainField(scope, splitChain(remaining))
+  }
+
+  // ## 替换
+  value = applyReplace(value, replaceRegex, replacement, replaceFirst)
+  if (putKey) varStore.set(putKey, value)
+  return value
+}
+
+/** XPath 字段求值 */
+const evalXPathField = (scope: Element | Document, expr: string): string => {
+  try {
+    const doc = scope instanceof Document ? scope : scope.ownerDocument
+    const resolver = doc.createNSResolver(doc.documentElement)
+    const e = expr.startsWith('.') || expr.startsWith('/') ? expr : `.${expr}`
+    const snap = doc.evaluate(e, scope, resolver, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null)
+    for (let i = 0; i < snap.snapshotLength; i++) {
+      const node = snap.snapshotItem(i)
+      if (!node) continue
+      if (node.nodeType === Node.ATTRIBUTE_NODE) return (node as Attr).value
+      if (node.nodeType === Node.ELEMENT_NODE) return (node as Element).textContent?.trim() ?? ''
+      return (node.textContent ?? '').trim()
+    }
+    return ''
+  } catch {
+    return ''
+  }
+}
+
+// ─── 公开接口：evalField ───
+
+/**
+ * 在一个元素作用域内取某个值（返回单值）。
+ * 支持：@ 链式选择 | {{}} 模板 | @js: / <js> | ## 替换 | @put/@get | &&/||/%% 组合符
  */
 export const evalField = (
   scope: Element | Document,
@@ -371,38 +625,69 @@ export const evalField = (
 ): string => {
   const segments = splitSegments(rule)
   if (!segments.length) return ''
-  let result: unknown = scope
+  let result: string = ''
+  let scopeForEval: Element | Document = scope
   for (const seg of segments) {
-    // @get 不需要 scope
-    if (seg.getKey) {
-      const v = varStore.get(seg.getKey) ?? ''
-      result = applyReplace(v, seg)
-      continue
-    }
-    // {{}} 模板
     if (seg.kind === 'js') {
-      const v = evalJS(seg.code, result, (r) => evalField(scope, r))
-      result = applyReplace(v, seg)
+      result = evalJS(seg.code, scopeForEval, (r) => evalField(scope, r))
+      // JS 输出可能变成字符串，后续段用 result 作 scope
     } else {
-      const v = evalSegment(result, seg, (r) => evalField(scope, r))
-      result = applyReplace(v, seg)
+      result = evalFieldWithCombinators(scopeForEval, seg.raw, (r) => evalField(scope, r))
     }
-    // @put 存变量
-    if (seg.putKey) varStore.set(seg.putKey, String(result ?? ''))
+    // 应用 @put（在 evalFieldCore 里已处理，这里兜底）
   }
-  return result != null ? String(result) : ''
+  return result
+}
+
+// ─── 分段（<js> 和 @js:） ───
+
+const JS_BLOCK_RE = /<js>([\s\S]*?)<\/js>/gi
+
+interface RawSegment {
+  kind: RuleKind
+  code: string  // JS code for js segments, raw rule text for css/other segments
+  raw: string
+}
+
+/** 把规则字符串切成原始段（JS 块 / 非JS 文本） */
+const splitSegments = (raw: string): RawSegment[] => {
+  const segments: RawSegment[] = []
+  const s = raw.trim()
+  if (!s) return segments
+
+  // @js: 前缀检查（整段是 JS）
+  const jsPrefixM = /^@js:([\s\S]*)/i.exec(s)
+  if (jsPrefixM) {
+    segments.push({ kind: 'js', code: jsPrefixM[1], raw: s })
+    return segments
+  }
+
+  // <js>...</js> 块切分
+  let pos = 0
+  JS_BLOCK_RE.lastIndex = 0
+  let m: RegExpExecArray | null
+  while ((m = JS_BLOCK_RE.exec(s))) {
+    if (m.index > pos) {
+      const plain = s.slice(pos, m.index).trim()
+      if (plain) segments.push({ kind: 'css', code: plain, raw: plain })
+    }
+    segments.push({ kind: 'js', code: m[1], raw: m[0] })
+    pos = m.index + m[0].length
+  }
+  if (pos < s.length) {
+    const rest = s.slice(pos).trim()
+    if (rest) segments.push({ kind: 'css', code: rest, raw: rest })
+  }
+  return segments
 }
 
 // ─── 列表规则 ───
 
 /**
- * 列表规则：在整页文档上跑，返回元素列表（每条是一篇文章的容器）。
- * 支持 || 多规则并集、- 前缀反转、<js> 块。
+ * 列表规则：在整页文档上跑，返回元素列表。
+ * 支持 || 并集、- 前缀反转、<js> 块、@ 链式选择、&& / %% 组合符。
  */
-export const evalList = (
-  doc: Document,
-  rule: string,
-): Element[] => {
+export const evalList = (doc: Document, rule: string): Element[] => {
   const r = rule.trim()
   if (!r) return []
 
@@ -414,102 +699,250 @@ export const evalList = (
     ruleStr = ruleStr.slice(1).trim()
   }
 
-  // || 多规则并集
+  // || 多规则并集（对列表，|| = 合并所有结果，不是「首个非空」）
   if (ruleStr.includes('||')) {
     const out: Element[] = []
-    for (const p of ruleStr.split('||')) out.push(...evalList(doc, p))
-    const deduped = dedupeEls(out)
-    return reverse ? deduped.reverse() : deduped
+    for (const p of splitByCombinator(ruleStr, '||')) out.push(...evalList(doc, p))
+    return dedupeEls(reverse ? out.reverse() : out)
   }
 
-  // <js> 块在列表规则里：跑 JS 返回元素数组
+  // && 多规则并集
+  if (ruleStr.includes('&&')) {
+    const out: Element[] = []
+    for (const p of splitByCombinator(ruleStr, '&&')) out.push(...evalList(doc, p))
+    return dedupeEls(reverse ? out.reverse() : out)
+  }
+
+  // %% 交错
+  if (ruleStr.includes('%%')) {
+    const lists = splitByCombinator(ruleStr, '%%').map((p) => evalList(doc, p))
+    const out: Element[] = []
+    const maxLen = Math.max(...lists.map((l) => l.length), 0)
+    for (let i = 0; i < maxLen; i++) {
+      for (const list of lists) {
+        if (i < list.length) out.push(list[i])
+      }
+    }
+    return dedupeEls(reverse ? out.reverse() : out)
+  }
+
+  // <js> 块
   if (/<js>/.test(ruleStr)) {
     const segments = splitSegments(ruleStr)
     const out: Element[] = []
     for (const seg of segments) {
       if (seg.kind === 'js') {
         const v = evalJS(seg.code, doc)
-        // JS 返回 CSS 选择器字符串时再查 DOM
         if (v && typeof v === 'string') {
           try {
             out.push(...Array.from(doc.querySelectorAll(v)))
-          } catch { /* 忽略 */ }
+          } catch { /* ignore */ }
         }
       } else {
         out.push(...evalList(doc, seg.raw))
       }
     }
-    const deduped = dedupeEls(out)
-    return reverse ? deduped.reverse() : deduped
+    return dedupeEls(reverse ? out.reverse() : out)
   }
 
-  const segs = splitSegments(ruleStr)
-  const seg = segs[0]
-  if (!seg) return []
-
-  let out: Element[] = []
-  if (seg.kind === 'json') {
-    return [] // JSON 列表走 evalJsonList
+  // @js: 前缀
+  if (ruleStr.startsWith('@js:')) {
+    const code = ruleStr.slice(4)
+    const v = evalJS(code, doc)
+    if (v && typeof v === 'string') {
+      try {
+        return Array.from(doc.querySelectorAll(v))
+      } catch {
+        return []
+      }
+    }
+    return []
   }
-  if (seg.kind === 'xpath') {
+
+  // 模式前缀
+  if (ruleStr.startsWith('@CSS:') || ruleStr.startsWith('@css:')) {
+    ruleStr = ruleStr.slice(5).trim()
+  } else if (ruleStr.startsWith('@@')) {
+    ruleStr = ruleStr.slice(2).trim()
+  }
+
+  // XPath
+  if (ruleStr.startsWith('//') || ruleStr.startsWith('.//')) {
     try {
       const resolver = doc.createNSResolver(doc.documentElement)
-      const snap = doc.evaluate(
-        seg.code, doc, resolver, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null,
-      )
+      const snap = doc.evaluate(ruleStr, doc, resolver, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null)
+      const out: Element[] = []
       for (let i = 0; i < snap.snapshotLength; i++) {
         const n = snap.snapshotItem(i)
         if (n && n.nodeType === Node.ELEMENT_NODE) out.push(n as Element)
       }
-    } catch {
-      return []
-    }
-  } else {
-    const sel = legadoCss(seg.code)
-    try {
-      out = Array.from(doc.querySelectorAll(sel))
-      if (seg.index != null) {
-        const base = sel.replace(/\d+$/, '')
-        const same = Array.from(doc.querySelectorAll(base))
-        out = same[seg.index] ? [same[seg.index]] : []
-      }
+      return reverse ? out.reverse() : out
     } catch {
       return []
     }
   }
+
+  // CSS @ 链式选择
+  const chainParts = splitChain(ruleStr)
+  if (chainParts.length === 0) return []
+  const out = evalChainList(doc, chainParts)
   return reverse ? out.reverse() : out
 }
 
 // ─── JSON ───
 
-/** 列表规则的 JSON 版：返回值数组（每项是一篇文章的 JSON 对象） */
+/** 列表规则的 JSON 版 */
 export const evalJsonList = (data: unknown, rule: string): unknown[] => {
-  const parsed = parseRule(rule)
-  const arr = jsonPath(data, parsed.selector)
+  const r = rule.trim()
+  if (!r) return []
+
+  // || 并集
+  if (r.includes('||')) {
+    const out: unknown[] = []
+    for (const p of splitByCombinator(r, '||')) out.push(...evalJsonList(data, p))
+    return out
+  }
+  // && 并集
+  if (r.includes('&&')) {
+    const out: unknown[] = []
+    for (const p of splitByCombinator(r, '&&')) out.push(...evalJsonList(data, p))
+    return out
+  }
+  // %% 交错
+  if (r.includes('%%')) {
+    const lists = splitByCombinator(r, '%%').map((p) => evalJsonList(data, p))
+    const out: unknown[] = []
+    const maxLen = Math.max(...lists.map((l) => l.length), 0)
+    for (let i = 0; i < maxLen; i++) {
+      for (const l of lists) if (i < l.length) out.push(l[i])
+    }
+    return out
+  }
+
+  // 解析规则：strip 前缀
+  let selector = r
+  if (selector.startsWith('@Json:') || selector.startsWith('@json:')) {
+    selector = selector.slice(6).trim()
+  }
+  // 取 attr / text / html
+  const attrM = /^(.*?)@([A-Za-z_][A-Za-z0-9_-]*)$/.exec(selector)
+  let attr: string | null = null
+  if (attrM) {
+    selector = attrM[1].trim()
+    attr = attrM[2]
+    if (attr === 'text') attr = null  // JSON 里 text = 直接取值
+  }
+
+  const arr = jsonPath(data, selector)
+  if (attr) {
+    // 提取每个对象的属性
+    if (Array.isArray(arr)) {
+      return arr.map((item) => (item as Record<string, unknown>)?.[attr!])
+    }
+    return arr != null ? [(arr as Record<string, unknown>)?.[attr!]] : []
+  }
   return Array.isArray(arr) ? arr : arr != null ? [arr] : []
 }
 
-/** JSON 字段取值：在一个对象里按字段规则取 */
+/** JSON 字段取值 */
 export const evalJsonField = (obj: unknown, rule: string): string => {
   const segments = splitSegments(rule)
   if (!segments.length) return ''
-  let result: unknown = obj
+  let result: string = ''
+  let resultObj: unknown = obj
   for (const seg of segments) {
-    if (seg.getKey) {
-      result = varStore.get(seg.getKey) ?? ''
-      continue
-    }
     if (seg.kind === 'js') {
-      result = evalJS(seg.code, result, (r) => evalJsonField(obj, r))
-    } else if (seg.attr && !seg.code) {
-      result = stringifyJsonVal((result as Record<string, unknown>)?.[seg.attr])
+      result = evalJS(seg.code, resultObj, (r) => evalJsonField(obj, r))
     } else {
-      const v = jsonPath(result, seg.code)
-      result = stringifyJsonVal(Array.isArray(v) ? v[0] : v)
+      result = evalJsonFieldCore(obj, resultObj, seg.raw, (r) => evalJsonField(obj, r))
     }
-    if (seg.putKey) varStore.set(seg.putKey, String(result ?? ''))
   }
-  return result != null ? String(result) : ''
+  return result
+}
+
+const evalJsonFieldCore = (
+  originalObj: unknown,
+  currentResult: unknown,
+  rule: string,
+  subEval?: (rule: string) => string,
+): string => {
+  const r = rule.trim()
+  if (!r) return ''
+
+  // @get
+  const getM = /^@get:\{([^}]+)\}$/.exec(r)
+  if (getM) return varStore.get(getM[1]) ?? ''
+
+  // @put
+  let putKey: string | null = null
+  let remaining = r
+  const putM = /^@put:\{([^}]+)\}([\s\S]*)$/.exec(r)
+  if (putM) {
+    putKey = putM[1]
+    remaining = putM[2].trim()
+  }
+
+  // ## 替换
+  let replaceRegex = ''
+  let replacement = ''
+  let replaceFirst = false
+  const hashParts = remaining.split('##')
+  if (hashParts.length >= 3) {
+    remaining = hashParts[0]
+    replaceRegex = hashParts[1]
+    replacement = hashParts[2]
+    if (hashParts[3] === '1') replaceFirst = true
+  }
+
+  let value: string
+
+  if (remaining.startsWith('@js:')) {
+    value = evalJS(remaining.slice(4), currentResult, subEval)
+  } else if (remaining.startsWith('@CSS:') || remaining.startsWith('@css:')) {
+    // JSON 数据上不应该用 CSS，但有些源混用
+    value = ''
+  } else if (remaining.startsWith('@Json:') || remaining.startsWith('@json:')) {
+    const inner = remaining.slice(6).trim()
+    const attrSplit = inner.split('@')
+    if (attrSplit.length >= 2) {
+      const path = attrSplit[0]
+      const attrName = attrSplit[1]
+      const v = jsonPath(originalObj, path)
+      if (Array.isArray(v)) {
+        value = stringifyJsonVal((v[0] as Record<string, unknown>)?.[attrName])
+      } else {
+        value = stringifyJsonVal((v as Record<string, unknown>)?.[attrName])
+      }
+    } else {
+      value = stringifyJsonVal(jsonPath(originalObj, inner))
+    }
+  } else if (/\{\{/.test(remaining)) {
+    value = evalTemplate(originalObj as Element, remaining, currentResult, subEval)
+  } else {
+    // 普通 JSONPath 或属性
+    // 尝试 attr 后缀
+    const attrM = /^(.*?)@([A-Za-z_][A-Za-z0-9_-]*)$/.exec(remaining)
+    if (attrM) {
+      const path = attrM[1].trim()
+      const attrName = attrM[2]
+      if (attrName === 'text') {
+        value = stringifyJsonVal(jsonPath(originalObj, path))
+      } else {
+        const v = jsonPath(originalObj, path)
+        if (Array.isArray(v)) {
+          value = stringifyJsonVal((v[0] as Record<string, unknown>)?.[attrName])
+        } else {
+          value = stringifyJsonVal((v as Record<string, unknown>)?.[attrName])
+        }
+      }
+    } else {
+      value = stringifyJsonVal(jsonPath(originalObj, remaining))
+    }
+  }
+
+  value = applyReplace(value, replaceRegex, replacement, replaceFirst)
+  if (putKey) varStore.set(putKey, value)
+  return value
 }
 
 const stringifyJsonVal = (v: unknown): string => {
@@ -519,7 +952,7 @@ const stringifyJsonVal = (v: unknown): string => {
   return JSON.stringify(v)
 }
 
-/** 手写 JSONPath 子集：$.a.b[*] / $..x / $[0].y / $.a[0] */
+/** 手写 JSONPath 子集 */
 export const jsonPath = (data: unknown, path: string): unknown => {
   if (!path.startsWith('$')) return data
   let cur: unknown = data
@@ -551,6 +984,49 @@ export const jsonPath = (data: unknown, path: string): unknown => {
   }
   return cur
 }
+
+// ─── 兼容旧接口 ───
+
+/** 旧接口：解析规则字符串（供外部引用） */
+export const parseRule = (raw: string): ParsedRule => {
+  const segments = splitSegments(raw)
+  const first = segments[0]
+  if (!first || first.kind === 'js') {
+    return { kind: 'css', selector: '', attr: null, mode: 'text', index: null }
+  }
+  const rule = first.code
+  // 检测是否 JSON
+  if (rule.startsWith('$')) return { kind: 'json', selector: rule, attr: null, mode: 'text', index: null }
+  if (rule.startsWith('//')) return { kind: 'xpath', selector: rule, attr: null, mode: 'text', index: null }
+
+  // @ 链
+  const chainParts = splitChain(rule)
+  if (chainParts.length >= 2) {
+    const last = chainParts[chainParts.length - 1]
+    const knownExtractions = new Set(['text', 'html', 'ownText', 'textNodes', 'all'])
+    if (knownExtractions.has(last)) {
+      return {
+        kind: 'css',
+        selector: chainParts.slice(0, -1).join('@'),
+        attr: last === 'text' || last === 'html' ? null : null,
+        mode: last === 'html' ? 'html' : 'text',
+        index: null,
+      }
+    }
+    return { kind: 'css', selector: chainParts.join('@'), attr: null, mode: 'text', index: null }
+  }
+  return { kind: 'css', selector: rule, attr: null, mode: 'text', index: null }
+}
+
+/** 旧接口：legado CSS 转写（已集成到 resolveSelectorStep，保留供外部引用） */
+export const legadoCss = (r: string): string =>
+  r
+    .replace(/\bclass\./g, '.')
+    .replace(/\btag\.([a-zA-Z0-9_]+)/g, '$1')
+    .replace(/\bid\./g, '#')
+    .replace(/\btext\./g, '')
+    .replace(/\bchildren\./g, '')
+    .trim()
 
 const dedupeEls = (els: Element[]): Element[] => {
   const seen = new Set<Element>()

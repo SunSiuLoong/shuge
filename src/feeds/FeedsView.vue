@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch, nextTick } from 'vue'
 import {
-  ArrowLeft, Check, Globe, Import, Plus, RefreshCw,
+  ArrowLeft, Check, Copy, ExternalLink, Globe, Import, Plus, RefreshCw,
   Search, Settings2, Sparkles, Trash2, ShieldAlert,
 } from 'lucide-vue-next'
 import { navigate, route, takeImportUrl } from '../router'
+import { openExternal } from '../links/open'
 import {
   feedRelay, listFeeds, listItems, getFeed, addFeed, deleteFeed,
   fetchFeed, fetchAllFeeds, markAllRead, markItemRead,
@@ -339,6 +340,30 @@ const reading = ref<FeedItem | null>(null)
 const readingHtml = computed(() =>
   reading.value?.content ? withNativePlayer(reading.value.content) : '',
 )
+/** 复制原文链接（老 WebView 没 clipboard API 时退到 execCommand） */
+const linkCopied = ref(false)
+const copyLink = async (): Promise<void> => {
+  const url = reading.value?.link
+  if (!url) return
+  try {
+    await navigator.clipboard.writeText(url)
+  } catch {
+    const ta = document.createElement('textarea')
+    ta.value = url
+    ta.style.position = 'fixed'
+    ta.style.opacity = '0'
+    document.body.appendChild(ta)
+    ta.select()
+    try {
+      document.execCommand('copy')
+    } catch {
+      /* 复制不了就算了 */
+    }
+    document.body.removeChild(ta)
+  }
+  linkCopied.value = true
+  window.setTimeout(() => (linkCopied.value = false), 1600)
+}
 const openItem = async (it: FeedItem): Promise<void> => {
   // 源仓库：点击订阅源链接 → 拉起在线导入（不打开文章）
   if (current.value?.kind === 'repo') {
@@ -627,6 +652,28 @@ const back = (): void => {
             <ArrowLeft :size="20" :stroke-width="1.7" />
           </button>
           <h1 class="topbar__title">{{ reading.title }}</h1>
+          <div class="topbar__tools">
+            <button
+              v-if="reading.link"
+              class="icon-btn"
+              type="button"
+              aria-label="浏览器打开"
+              @click="openExternal(reading.link)"
+            >
+              <ExternalLink :size="18" :stroke-width="1.7" />
+            </button>
+            <button
+              v-if="reading.link"
+              class="icon-btn"
+              :class="{ 'is-active': linkCopied }"
+              type="button"
+              :aria-label="linkCopied ? '已复制' : '复制链接'"
+              @click="copyLink()"
+            >
+              <Check v-if="linkCopied" :size="18" :stroke-width="1.7" />
+              <Copy v-else :size="18" :stroke-width="1.7" />
+            </button>
+          </div>
         </header>
         <div class="scroll-y reader__body">
           <p class="reader__meta">
@@ -635,7 +682,7 @@ const back = (): void => {
           <div v-if="reading.content" class="reader__content" v-html="readingHtml" />
           <p v-else-if="reading.summary" class="reader__content">{{ reading.summary }}</p>
           <p v-else class="reader__content">（没有正文，点下面看原文）</p>
-          <a v-if="reading.link" class="btn" :href="reading.link" target="_blank" rel="noopener">
+          <a v-if="reading.link" class="btn" :href="reading.link" @click.prevent="openExternal(reading.link)">
             <Globe :size="16" :stroke-width="1.8" /> 查看原文
           </a>
         </div>
@@ -1071,6 +1118,12 @@ const back = (): void => {
   margin: 0 0 14px;
   font-size: 12px;
   color: var(--text-3);
+}
+.reader .topbar__tools {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
 }
 .reader__content {
   font-family: var(--font-serif);
