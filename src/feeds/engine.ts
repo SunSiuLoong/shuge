@@ -1028,3 +1028,76 @@ const dedupeEls = (els: Element[]): Element[] => {
   const seen = new Set<Element>()
   return els.filter((e) => (seen.has(e) ? false : (seen.add(e), true)))
 }
+
+// ─── 列表规则逐段诊断 ───
+
+export interface ListRuleDiag {
+  kind: 'css-chain' | 'css' | 'json' | 'js' | 'xpath' | 'unknown'
+  /** 每一段的命中情况（css-chain 时有） */
+  steps: Array<{ seg: string; count: number }> | null
+  /** 第一个命中 0 的段索引（css-chain 时） */
+  brokenAt: number | null
+  /** 整条规则最终命中数 */
+  total: number
+}
+
+/**
+ * 逐段诊断列表规则为什么命中 0。
+ * 对 @ 链式规则，逐段求值找到第一个断掉的段；其余类型只报整体命中数。
+ * 用于健康检查给用户可操作的提示（哪段选择器过时了）。
+ */
+export const diagnoseListRule = (doc: Document, rule: string): ListRuleDiag => {
+  const r = rule.trim()
+  if (!r) return { kind: 'css', steps: null, brokenAt: null, total: 0 }
+
+  // JSON / JS / XPath 类型
+  if (r.startsWith('$') || r.startsWith('@json:') || r.startsWith('@Json:')) {
+    return { kind: 'json', steps: null, brokenAt: null, total: evalList(doc, r).length }
+  }
+  if (r.startsWith('@js:') || /<js>/.test(r)) {
+    return { kind: 'js', steps: null, brokenAt: null, total: evalList(doc, r).length }
+  }
+  if (r.startsWith('//') || r.startsWith('.//')) {
+    return { kind: 'xpath', steps: null, brokenAt: null, total: evalList(doc, r).length }
+  }
+
+  // 含组合符的规则：诊断第一段
+  if (r.includes('||') || r.includes('&&') || r.includes('%%')) {
+    const first = splitByCombinator(r, '||')[0]
+    return diagnoseListRule(doc, first)
+  }
+
+  // @CSS: / @@ 前缀剥离后按 CSS 诊断
+  let ruleStr = r
+  if (ruleStr.startsWith('@CSS:') || ruleStr.startsWith('@css:')) ruleStr = ruleStr.slice(5).trim()
+  else if (ruleStr.startsWith('@@')) ruleStr = ruleStr.slice(2).trim()
+
+  const chainParts = splitChain(ruleStr)
+  if (chainParts.length <= 1) {
+    // 单段纯 CSS
+    const total = evalList(doc, ruleStr).length
+    return { kind: 'css', steps: null, brokenAt: null, total }
+  }
+
+  // @ 链式：逐段求值
+  const steps: Array<{ seg: string; count: number }> = []
+  let current: Element[] = [doc as unknown as Element]
+  let brokenAt: number | null = null
+  for (let i = 0; i < chainParts.length; i++) {
+    const part = chainParts[i]
+    const next: Element[] = []
+    const resolved = i === 0
+      ? resolveSelectorStep(doc, part)
+      : current.flatMap((el) => resolveSelectorStep(el, part))
+    next.push(...resolved)
+    steps.push({ seg: part, count: next.length })
+    if (next.length === 0 && brokenAt == null) {
+      brokenAt = i
+      // 继续记录后续段会全是 0，没必要，直接停
+      for (let j = i + 1; j < chainParts.length; j++) steps.push({ seg: chainParts[j], count: 0 })
+      break
+    }
+    current = next
+  }
+  return { kind: 'css-chain', steps, brokenAt, total: brokenAt == null ? current.length : 0 }
+}

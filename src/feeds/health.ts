@@ -1,5 +1,6 @@
 import { fetchUrl, detectBlocked } from './fetch'
 import { parseFeed } from './parse'
+import { diagnoseListRule } from './engine'
 import { patchFeed } from './store'
 import type { Feed, FeedHealth } from './types'
 
@@ -89,14 +90,45 @@ export const checkHealth = async (feed: Feed, relay?: string): Promise<HealthRes
     const titleMatch = /<title[^>]*>([^<]*)<\/title>/i.exec(res.text)
     const pageTitle = titleMatch?.[1]?.trim() ?? ''
     const isSpa = /<div id="app"><\/div>|<div id="root"><\/div>|__NEXT_DATA__/.test(res.text)
-    const ruleHint = feed.rules.list
-      ? `列表规则「${feed.rules.list}」`
-      : '列表规则为空（走 RSS/Atom 解析）'
-    const diag = isSpa ? '；页面是 JS 渲染的 SPA 空壳' : ''
+    const spaNote = isSpa ? '；页面是 JS 渲染的 SPA 空壳，需 WebView 渲染' : ''
+
+    // 逐段诊断列表规则（CSS 链式可定位断在哪一段）
+    let ruleHint: string
+    let detail = `HTTP ${lastStatus}，${lastBytes} 字节，页面标题「${pageTitle}」${isSpa ? '（SPA）' : ''}`
+    const listRule = feed.rules.list
+    if (!listRule.trim()) {
+      ruleHint = '列表规则为空（走 RSS/Atom 解析）但页面不是有效 RSS'
+    } else if (isSpa) {
+      ruleHint = `列表规则「${listRule}」（页面为 SPA，规则无法在静态 HTML 上命中）`
+    } else {
+      try {
+        const doc = new DOMParser().parseFromString(res.text, 'text/html')
+        const diag = diagnoseListRule(doc, listRule)
+        if (diag.kind === 'css-chain' && diag.brokenAt != null && diag.steps) {
+          const broken = diag.steps[diag.brokenAt]
+          const prefix = diag.brokenAt > 0
+            ? `前 ${diag.brokenAt} 段命中，第 ${diag.brokenAt + 1} 段`
+            : '第 1 段'
+          ruleHint = `列表规则第 ${diag.brokenAt + 1} 段「${broken.seg}」未命中（${prefix}选择器在页面上找不到元素，站点可能改版了）`
+          detail += `；逐段：${diag.steps.map((s) => `${s.seg}→${s.count}`).join(' → ')}`
+        } else if (diag.kind === 'json') {
+          ruleHint = `JSON 列表规则「${listRule}」未命中（接口返回结构可能变了，或需登录/Cookie）`
+        } else if (diag.kind === 'js') {
+          ruleHint = `JS 列表规则未命中（规则含 JS 逻辑，需检查 JS 执行环境）`
+        } else if (diag.total === 0) {
+          ruleHint = `列表规则「${listRule}」在页面上找不到任何元素（站点可能改版了）`
+        } else {
+          ruleHint = `列表规则「${listRule}」命中 ${diag.total} 个容器但字段抽取为空`
+        }
+      } catch {
+        ruleHint = `列表规则「${listRule}」`
+      }
+    }
+
     const r: HealthResult = {
       status: 'stale',
-      message: `规则未命中 · ${ruleHint}${diag}`,
-      detail: `HTTP ${lastStatus}，${lastBytes} 字节，页面标题「${pageTitle}」${isSpa ? '（SPA）' : ''}`,
+      message: `规则未命中 · ${ruleHint}${spaNote}`,
+      detail,
       hit: 0,
       httpStatus: lastStatus,
     }

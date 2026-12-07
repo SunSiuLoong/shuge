@@ -183,3 +183,35 @@ export const fetchAllFeeds = async (
   }
   return reports
 }
+
+/* ---- 导出：把源导成 legado 格式 JSON（备份/分享/诊断） ---- */
+
+/** 把单个源还原成 legado 订阅源 JSON 结构（字段名对齐 legado） */
+const feedToLegado = (f: Feed): Record<string, unknown> => ({
+  sourceName: f.name,
+  sourceUrl: f.sourceUrl,
+  sourceIcon: f.iconUrl ?? '',
+  sourceGroup: f.group ?? '',
+  articleStyle: 0,
+  type: 0,
+  header: f.header ?? '',
+  enabled: f.enabled,
+  singleUrl: f.rules.list.trim() === '',
+  sortUrl: '',
+  lastUpdateTime: f.lastOkAt ?? 0,
+  customOrder: 0,
+  ruleArticles: f.rules.list,
+  ruleTitle: f.rules.title,
+  ruleLink: f.rules.link,
+  rulePubDate: f.rules.published ?? '',
+  ruleImage: f.rules.cover ?? '',
+  ruleSummary: f.rules.summary ?? '',
+  ruleContent: f.rules.content ?? '',
+  ruleNextPage: f.rules.nextPage ?? '',
+})
+
+/** 导出全部源为 legado 格式 JSON 字符串 */
+export const exportFeedsJson = async (): Promise<string> => {
+  const all = await db.feeds.toArray()
+  return JSON.stringify(all.map(feedToLegado), null, 2)
+}
