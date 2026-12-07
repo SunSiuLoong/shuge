@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  [shuge] 订阅源（RSS）站点大量仍是明文 http（Android 9+ 默认禁止 cleartext）。
+  放开 base-config 允许明文流量，否则在线导入/拉取 http 源会报
+  "Cleartext HTTP traffic to ... not permitted"。HTTPS 站点不受影响。
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

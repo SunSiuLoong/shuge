@@ -38,8 +38,15 @@ import {
   shelfTabs,
   startShelf,
   tabBooks,
+  sortKey,
+  sortOrder,
+  SORT_LABELS,
+  DEFAULT_ORDER,
+  setSort,
+  setSortOrder,
+  shelfScroll,
 } from './store'
-import type { ShelfTab } from './store'
+import type { ShelfTab, SortKey } from './store'
 import { settings } from '../settings'
 import { maybeAutoSync } from '../sync'
 import { backfillTags } from '../meta'
@@ -70,6 +77,8 @@ const metaBook = ref<Book | null>(null)
 const coverBook = ref<Book | null>(null)
 const editBook = ref<Book | null>(null)
 const summary = ref<string | null>(null)
+// 排序面板：书架顶部排序按钮拉起（排序方式 + 正序/倒序）
+const sortOpen = ref(false)
 
 /** 导入结果弹窗：条数、失败明细、引用说明 */
 const importReport = ref<{
@@ -102,6 +111,7 @@ const allSelected = computed(
 const onScroll = (e: Event): void => {
   const el = e.target as HTMLElement
   scrolled.value = el.scrollTop > 4
+  shelfScroll.top = el.scrollTop // 打开书卸载书架前，留好恢复位置
   // 快速滚到已挂内容的末尾附近：立即补一批，不等空闲调度（最长 200ms）
   if (
     renderLimit.value < tabBooks.value.length
@@ -162,6 +172,8 @@ const scheduleRenderMore = (): void => {
 watch(shelfTab, () => {
   renderLimit.value = RENDER_FIRST
   scrollEl.value?.scrollTo({ top: 0 })
+  shelfScroll.top = 0 // 切标签页位置已重置，清掉恢复状态免得下次恢复到别的标签的位置
+  shelfScroll.limit = 0
   pulseGrid()
   scheduleRenderMore()
 })
@@ -200,6 +212,12 @@ const pulseGrid = (): void => {
 onBeforeUnmount(() => {
   cancelFill?.()
   cancelFill = null
+  // 离开书架前留好滚动位置（打开书 / 去设置再回来都能恢复到原位）
+  const el = scrollEl.value
+  if (el) {
+    shelfScroll.top = el.scrollTop
+    shelfScroll.limit = renderLimit.value
+  }
 })
 
 /**
@@ -761,11 +779,20 @@ const onTopTap = (e: PointerEvent): void => {
   }
 }
 
-onMounted(() => {
-  void startShelf()
+onMounted(async () => {
+  await startShelf()
   void maybeAutoSync()
   // 老版本导入的书没有标签，用当时未清洗的书名回填一次
   void backfillTags()
+  // 恢复「进入书籍前」的滚动位置：先把渐进挂载补到离开时的量再定位，
+  // 否则只挂了首批、scrollHeight 不够、scrollTop 定不回原位置
+  if (shelfScroll.top > 0 && shelfScroll.limit > 0) {
+    renderLimit.value = Math.max(RENDER_FIRST, shelfScroll.limit)
+    await nextTick()
+    scrollEl.value?.scrollTo({ top: shelfScroll.top })
+  }
+  shelfScroll.top = 0
+  shelfScroll.limit = 0
 })
 </script>
 
@@ -802,8 +829,16 @@ onMounted(() => {
             <span class="brand__cap">SHUGE / READING ARCHIVE</span>
           </span>
         </h1>
-        <!-- 工具区：搜索（排序在设置的书架分组里） -->
+        <!-- 工具区：排序 + 搜索 -->
         <div class="topbar__tools">
+          <button
+            class="icon-btn"
+            type="button"
+            aria-label="排序"
+            @click="sortOpen = true"
+          >
+            <SlidersHorizontal :size="19" :stroke-width="1.6" />
+          </button>
           <button
             class="icon-btn"
             :class="{ 'is-active': showSearch }"
@@ -1143,6 +1178,61 @@ onMounted(() => {
             删除这本书
           </button>
           <p class="action__note">删除前会再确认一次，可选是否连同本地文件一起删。</p>
+        </div>
+      </div>
+    </Transition>
+
+    <!-- 排序：排序方式 + 正序/倒序 -->
+    <Transition name="fade">
+      <div v-if="sortOpen" class="scrim" @click="sortOpen = false" />
+    </Transition>
+    <Transition name="slide-down">
+      <div v-if="sortOpen" class="sheet">
+        <div class="sheet__handle" />
+        <div class="sheet__head">
+          <span class="action__title">排序</span>
+          <button class="icon-btn" type="button" @click="sortOpen = false">
+            <X :size="18" :stroke-width="1.8" />
+          </button>
+        </div>
+        <div class="sheet__body">
+          <div class="sortgrid">
+            <button
+              v-for="(label, key) in SORT_LABELS"
+              :key="key"
+              type="button"
+              class="sortopt"
+              :class="{ 'is-active': sortKey === key }"
+              @click="setSort(key as SortKey)"
+            >
+              {{ label }}
+            </button>
+          </div>
+          <div class="orderbar">
+            <span class="orderbar__label">方向</span>
+            <div class="orderbar__seg">
+              <button
+                type="button"
+                class="seg__btn"
+                :class="{ 'is-active': sortOrder === 'asc' }"
+                @click="setSortOrder('asc')"
+              >
+                正序
+              </button>
+              <button
+                type="button"
+                class="seg__btn"
+                :class="{ 'is-active': sortOrder === 'desc' }"
+                @click="setSortOrder('desc')"
+              >
+                倒序
+              </button>
+            </div>
+          </div>
+          <p class="action__note">
+            当前：{{ SORT_LABELS[sortKey] }} · {{ sortOrder === 'asc' ? '正序' : '倒序' }}
+            <span v-if="sortOrder !== DEFAULT_ORDER[sortKey]">（非默认方向）</span>
+          </p>
         </div>
       </div>
     </Transition>
@@ -1719,6 +1809,17 @@ onMounted(() => {
   box-shadow: var(--shadow-card);
   transition: opacity 180ms var(--ease), background-color var(--dur) var(--ease),
     border-color var(--dur) var(--ease);
+  /* [shuge] 切回书架时本视图的入场转场带 transform:scale(.96)，
+     CSS 规范下 position:fixed 的包含块会变成这个 scale 中的祖先，
+     浮块跟着容器缩小而「先偏上」，转场结束 transform 移除才降回正确位置。
+     让浮块延迟到转场结束（220ms）再淡入，全程待在正确位置、看不到跳动。
+     backwards：延迟期间保持首帧 opacity:0。 */
+  animation: footIn 200ms var(--ease) 220ms backwards;
+}
+
+@keyframes footIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 
 /* 导入结果提示条浮在底部时会正好压在统计行上，先把统计淡出 */
@@ -1948,6 +2049,59 @@ onMounted(() => {
   margin: 10px 0 0;
   font-size: 11.5px;
   color: var(--text-3);
+}
+
+/* ---- 排序面板：方式网格 + 正序倒序分段 ---- */
+.sortgrid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  margin-bottom: 16px;
+}
+.sortopt {
+  padding: 9px 6px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--text-2);
+  font-size: 13px;
+  text-align: center;
+}
+.sortopt.is-active {
+  color: var(--on-accent);
+  background: var(--accent);
+  border-color: transparent;
+}
+.orderbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.orderbar__label {
+  flex: none;
+  font-size: 13px;
+  color: var(--text-2);
+}
+.orderbar__seg {
+  display: flex;
+  flex: 1;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+}
+.seg__btn {
+  flex: 1;
+  padding: 9px 0;
+  font-size: 13px;
+  color: var(--text-2);
+  background: transparent;
+}
+.seg__btn + .seg__btn {
+  border-left: 1px solid var(--line);
+}
+.seg__btn.is-active {
+  color: var(--on-accent);
+  background: var(--accent);
 }
 
 /* ---- 排序与筛选面板 ---- */

@@ -5,16 +5,29 @@ import type { Book, Progress } from '../types'
 import { logError, logEvent } from '../log'
 import { normalizeOrder, sortByTagOrder } from './tagOrder'
 
-export type SortKey = 'recent' | 'added' | 'title' | 'author' | 'rating'
+export type SortKey = 'recent' | 'added' | 'title' | 'author' | 'rating' | 'size'
 /** 书架顶部的标签页：__all__ = 全部，__untagged__ = 未分类，其余是题材名 */
 export type ShelfTabKey = string
+/** 排序方向：asc = 正序，desc = 倒序（每个 sortKey 有各自的默认方向） */
+export type SortOrder = 'asc' | 'desc'
 
 export const SORT_LABELS: Record<SortKey, string> = {
   recent: '最近阅读',
   added: '最近导入',
   title: '书名',
   author: '作者',
-  rating: '评分高到低',
+  rating: '评分',
+  size: '文件大小',
+}
+
+/** 每个 sortKey 的默认方向（comparator 按这个方向写） */
+export const DEFAULT_ORDER: Record<SortKey, SortOrder> = {
+  recent: 'desc', // 最近阅读的在前
+  added: 'desc', // 最近导入的在前
+  title: 'asc', // A → Z
+  author: 'asc', // A → Z
+  rating: 'desc', // 高分在前
+  size: 'desc', // 大文件在前
 }
 
 export const books = ref<Book[]>([])
@@ -23,6 +36,9 @@ export const loading = ref(true)
 export const sortKey = ref<SortKey>(
   (localStorage.getItem('shuge.sort') as SortKey) || 'recent',
 )
+export const sortOrder = ref<SortOrder>(
+  (localStorage.getItem('shuge.order') as SortOrder) || DEFAULT_ORDER[sortKey.value],
+)
 /** 书架顶部的标签页选中项。'__all__' 表示不筛 */
 export const shelfTab = ref<ShelfTabKey>(localStorage.getItem('shuge.tab') || '__all__')
 /** 旧版的「按标签筛选」，标签页接管后只保留导出，避免别处引用编译不过 */
@@ -30,8 +46,30 @@ export const tagFilter = ref<string | null>(null)
 
 export const setSort = (key: SortKey): void => {
   sortKey.value = key
+  // 切排序方式时回到该方式的默认方向，避免残留「书名倒序」这类组合
+  sortOrder.value = DEFAULT_ORDER[key]
   localStorage.setItem('shuge.sort', key)
+  localStorage.setItem('shuge.order', sortOrder.value)
 }
+
+export const setSortOrder = (o: SortOrder): void => {
+  sortOrder.value = o
+  localStorage.setItem('shuge.order', o)
+}
+
+/** 正序 ↔ 倒序切换 */
+export const toggleSortOrder = (): void => {
+  setSortOrder(sortOrder.value === 'asc' ? 'desc' : 'asc')
+}
+
+/**
+ * 书架滚动状态：模块级（跨组件 mount 保持）。
+ * 打开书会卸载书架、返回时重新挂载，靠它恢复「进入书籍前」的滚动位置。
+ * top = 离开时的 scrollTop；limit = 离开时已渐进挂载的书数（恢复时先挂到这么多再定位，
+ * 否则只挂了首批、scrollHeight 不够、scrollTop 定不回去）。
+ * 0 = 没有可恢复的状态（首次进入 / 切过标签页）。
+ */
+export const shelfScroll = { top: 0, limit: 0 }
 
 export const setShelfTab = (key: ShelfTabKey): void => {
   shelfTab.value = key
@@ -45,30 +83,26 @@ export const setTagFilter = (tag: string | null): void => {
 
 const collator = new Intl.Collator('zh-Hans-CN', { numeric: true })
 
+/** 各排序方式的基础比较器，统一按「默认方向」写（见 DEFAULT_ORDER） */
+const comparators: Record<SortKey, (a: Book, b: Book) => number> = {
+  recent: (a, b) =>
+    (b.lastOpenedAt ?? 0) - (a.lastOpenedAt ?? 0) || b.addedAt - a.addedAt,
+  added: (a, b) => b.addedAt - a.addedAt,
+  title: (a, b) => collator.compare(a.title, b.title),
+  author: (a, b) =>
+    collator.compare(a.author, b.author) || collator.compare(a.title, b.title),
+  rating: (a, b) =>
+    // 没评分的垫底，不和 0 分混在一起
+    (b.rating ?? -1) - (a.rating ?? -1) || collator.compare(a.title, b.title),
+  size: (a, b) =>
+    (b.fileSize || 0) - (a.fileSize || 0) || collator.compare(a.title, b.title),
+}
+
 export const sortedBooks = computed<Book[]>(() => {
-  const list = [...books.value]
-  switch (sortKey.value) {
-    case 'added':
-      return list.sort((a, b) => b.addedAt - a.addedAt)
-    case 'title':
-      return list.sort((a, b) => collator.compare(a.title, b.title))
-    case 'author':
-      return list.sort(
-        (a, b) => collator.compare(a.author, b.author) || collator.compare(a.title, b.title),
-      )
-    case 'rating':
-      // 没评分的垫底，不和 0 分混在一起
-      return list.sort(
-        (a, b) =>
-          (b.rating ?? -1) - (a.rating ?? -1) || collator.compare(a.title, b.title),
-      )
-    default:
-      return list.sort(
-        (a, b) =>
-          (b.lastOpenedAt ?? 0) - (a.lastOpenedAt ?? 0) ||
-          b.addedAt - a.addedAt,
-      )
-  }
+  const list = [...books.value].sort(comparators[sortKey.value])
+  // comparator 排的是默认方向；用户选了另一个方向就整体反转
+  if (sortOrder.value !== DEFAULT_ORDER[sortKey.value]) list.reverse()
+  return list
 })
 
 export interface TagStat {
