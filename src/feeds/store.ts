@@ -2,6 +2,8 @@ import { reactive, watch } from 'vue'
 import { db } from '../db'
 import { fetchUrl } from './fetch'
 import { parseFeed } from './parse'
+import { buildLegadoGlobals, isJsUrl, evalJsUrl, clearMemCache } from './jsapi'
+import { setJsGlobals, clearJsGlobals, clearVars } from './engine'
 import type { Feed, FeedItem } from './types'
 
 /**
@@ -116,18 +118,51 @@ export const fetchFeed = async (feed: Feed, relay?: string): Promise<FetchReport
   const base: FetchReport = { feedId: feed.id!, added: 0, updated: 0, hit: 0, ok: false }
   if (!feed.id) return { ...base, error: '源未入库' }
   try {
-    // [shuge] 解析自定义 header（legado 的 header 字段，JSON 字符串）
+    // [shuge] legado 全局注入：引导型源靠 header 里的 JS 自动选活域名，
+    // sourceUrl 是 http@js:eval(cache.getFromMemory(...))。求值前先注入全套全局。
+    clearMemCache()
+    clearVars()
+    const globals = buildLegadoGlobals({ baseUrl: feed.sourceUrl, source: { sourceUrl: feed.sourceUrl, name: feed.name } })
+    setJsGlobals(globals)
+
+    // header 可能是 JSON（HTTP 头）也可能是 @js: 引导 JS。@js: 先执行，末尾 JSON.stringify 的返回值当 HTTP 头
     let customHeaders: Record<string, string> | undefined
-    if (feed.header) {
+    const headerRaw = (feed.header ?? '').trim()
+    if (headerRaw.startsWith('@js:')) {
+      // 引导 JS：跑一遍（内部 cache.putMemory 存真实域名）。返回值若是 JSON 串则当作 HTTP 头
+      const bootCode = headerRaw.slice(4)
+      let bootOut = ''
       try {
-        const h = JSON.parse(feed.header) as Record<string, string>
+        const keys = Object.keys(globals)
+        // 不能用 "use strict"：引导 JS 里有 with(aly){...}，严格模式禁止 with 会直接语法错误；
+        // 且末尾 JSON.stringify(...) 是表达式非 return，靠 cache.putMemory 副作用存真实域名
+        const fn = new Function(...keys, `${bootCode}\n`)
+        const out = fn(...keys.map((k) => globals[k]))
+        bootOut = out != null ? String(out) : ''
+      } catch { /* 引导失败继续，靠 sourceUrl 求值兜底 */ }
+      const t = bootOut.trim()
+      if (t.startsWith('{')) {
+        try { customHeaders = JSON.parse(t) as Record<string, string> } catch { /* 忽略 */ }
+      }
+    } else if (headerRaw) {
+      try {
+        const h = JSON.parse(headerRaw) as Record<string, string>
         if (h && typeof h === 'object') customHeaders = h
       } catch { /* 非 JSON 忽略 */ }
     }
-    const res = await fetchUrl(feed.sourceUrl, {
+
+    // sourceUrl：@js: 型先求值成真实 URL，否则原样用
+    let targetUrl = feed.sourceUrl
+    if (isJsUrl(targetUrl)) {
+      const evaled = evalJsUrl(targetUrl, globals)
+      if (evaled) targetUrl = evaled
+    }
+
+    const res = await fetchUrl(targetUrl, {
       relay: relay ?? feedRelay.value,
       headers: customHeaders,
     })
+    clearJsGlobals()
     if (!res.ok) {
       return { ...base, error: `HTTP ${res.status}${res.error ? ` · ${res.error}` : ''}` }
     }

@@ -39,6 +39,13 @@ export interface ParsedRule {
 const varStore = new Map<string, string>()
 export const clearVars = (): void => varStore.clear()
 
+// ─── legado 全局注入（java.ajax / cache / org.jsoup / source 等）───
+// 引导型源靠这些全局在 JS 里自动选活域名。由 fetch 管线在拉取前 setJsGlobals 注入，
+// 求值完可 clearJsGlobals 清理（避免串味）。
+let jsGlobals: Record<string, unknown> = {}
+export const setJsGlobals = (g: Record<string, unknown>): void => { jsGlobals = g }
+export const clearJsGlobals = (): void => { jsGlobals = {} }
+
 // ─── JS 求值（<js> 和 {{}} 用） ───
 
 const evalJS = (
@@ -47,20 +54,29 @@ const evalJS = (
   subEval?: (rule: string) => string,
 ): string => {
   try {
-    const java = {
-      getString: (rule: string) => (subEval ? subEval(rule) : ''),
-      getStringList: (rule: string) => {
-        const s = subEval ? subEval(rule) : ''
-        return s ? s.split('\n') : []
+    // 组装注入参数：内置 result/java + jsapi 桥接的全套 legado 全局
+    const globals: Record<string, unknown> = {
+      ...jsGlobals,
+      result,
+      java: {
+        ...(jsGlobals.java as Record<string, unknown> | undefined),
+        getString: (rule: string) => (subEval ? subEval(rule) : ''),
+        getStringList: (rule: string): string[] => {
+          const s = subEval ? subEval(rule) : ''
+          return s ? s.split('\n') : []
+        },
       },
     }
+    const keys = Object.keys(globals)
+    const vals = keys.map((k) => globals[k])
+    const head = `"use strict";`
     try {
-      const fn = new Function('result', 'java', `"use strict"; return (${code})`)
-      const out = fn(result, java)
+      const fn = new Function(...keys, `${head} return (${code})`)
+      const out = fn(...vals)
       return out != null ? String(out) : ''
     } catch {
-      const fn = new Function('result', 'java', `"use strict"; ${code}`)
-      const out = fn(result, java)
+      const fn = new Function(...keys, `${head} ${code}`)
+      const out = fn(...vals)
       return out != null ? String(out) : ''
     }
   } catch {

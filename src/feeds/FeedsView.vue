@@ -164,7 +164,10 @@ const importFeedsJson = async (text: string): Promise<number> => {
     const list = String(
       r.ruleArticles ?? (r.rules as Record<string, unknown>)?.list ?? '',
     ).trim()
-    if (!sourceUrl || !list) continue
+    // [shuge] JS 型 sourceUrl（http@js: / @js:）即使无 list 也放行——这类"地址发布页"源
+    // 靠引导 JS 自动选活域名，rules 留空走源仓库/RSS 解析。没有 JS 型 URL 又没 list 的才跳过
+    const isJsSourceUrl = /@js:/i.test(sourceUrl)
+    if (!sourceUrl || (!list && !isJsSourceUrl)) continue
     const rules = {
       list,
       title: String(r.ruleTitle ?? (r.rules as Record<string, unknown>)?.title ?? 'tag.a@text'),
