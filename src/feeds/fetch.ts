@@ -80,37 +80,56 @@ export const fetchUrl = async (
   const headers = { 'User-Agent': UA, Accept: 'text/html,application/xhtml+xml,*/*' }
 
   if (isNative()) {
-    try {
-      const res = await CapacitorHttp.request({
-        url,
-        method: 'GET',
-        headers,
-        responseType: 'text',
-        connectTimeout: timeout,
-        readTimeout: timeout,
-      })
-      const raw = typeof res.data === 'string' ? res.data : JSON.stringify(res.data ?? '')
-      const charset = detectCharset(
-        (res.headers?.['Content-Type'] ?? res.headers?.['content-type'] ?? '') as string,
-        raw,
-      )
-      const text = redecode(raw, charset)
-      return {
-        ok: res.status >= 200 && res.status < 300,
-        status: res.status,
-        text,
-        bytes: raw.length,
-        finalUrl: url,
+    let cur = url
+    for (let hop = 0; hop < 5; hop++) {
+      try {
+        const res = await CapacitorHttp.request({
+          url: cur,
+          method: 'GET',
+          headers,
+          responseType: 'text',
+          connectTimeout: timeout,
+          readTimeout: timeout,
+        })
+        // [shuge] 手动跟随 3xx 重定向：CapacitorHttp 底层不跨协议（http→https）自动跳，
+        // 订阅源站常见 301 到 https，不跟随就报「抓取失败（HTTP301）」
+        if (res.status >= 300 && res.status < 400) {
+          const loc = (res.headers?.['Location'] ?? res.headers?.['location'] ?? '') as string
+          if (!loc) break
+          cur = new URL(loc, cur).href
+          continue
+        }
+        const raw = typeof res.data === 'string' ? res.data : JSON.stringify(res.data ?? '')
+        const charset = detectCharset(
+          (res.headers?.['Content-Type'] ?? res.headers?.['content-type'] ?? '') as string,
+          raw,
+        )
+        const text = redecode(raw, charset)
+        return {
+          ok: res.status >= 200 && res.status < 300,
+          status: res.status,
+          text,
+          bytes: raw.length,
+          finalUrl: cur,
+        }
+      } catch (e) {
+        return {
+          ok: false,
+          status: 0,
+          text: '',
+          bytes: 0,
+          finalUrl: cur,
+          error: e instanceof Error ? e.message : '网络错误',
+        }
       }
-    } catch (e) {
-      return {
-        ok: false,
-        status: 0,
-        text: '',
-        bytes: 0,
-        finalUrl: url,
-        error: e instanceof Error ? e.message : '网络错误',
-      }
+    }
+    return {
+      ok: false,
+      status: 0,
+      text: '',
+      bytes: 0,
+      finalUrl: cur,
+      error: '重定向次数过多',
     }
   }
 

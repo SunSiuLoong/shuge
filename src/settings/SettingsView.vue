@@ -23,7 +23,7 @@ import {
 import { MONET_PRESETS, accentFromImage, currentAccentHex } from '../ui/monet'
 import { isSystemColorAvailable } from '../ui/systemcolor'
 import { READER_PALETTES } from '../reader/theme'
-import { SORT_LABELS, setSort, sortKey, type SortKey } from '../shelf/store'
+import { SORT_LABELS, setSort, sortKey, sortOrder, toggleSortOrder, type SortKey } from '../shelf/store'
 import SyncSection from './SyncSection.vue'
 import MetaSection from './MetaSection.vue'
 import AboutSection from './AboutSection.vue'
@@ -520,6 +520,24 @@ onMounted(syncApplied)
               @click="setSort(key as SortKey)"
             >
               {{ label }}
+            </button>
+          </div>
+          <div class="chips" style="margin-top: 8px">
+            <button
+              type="button"
+              class="chip"
+              :class="{ 'is-active': sortOrder === 'asc' }"
+              @click="sortOrder !== 'asc' && toggleSortOrder()"
+            >
+              正序
+            </button>
+            <button
+              type="button"
+              class="chip"
+              :class="{ 'is-active': sortOrder === 'desc' }"
+              @click="sortOrder !== 'desc' && toggleSortOrder()"
+            >
+              倒序
             </button>
           </div>
         </section>

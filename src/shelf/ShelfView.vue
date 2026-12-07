@@ -77,6 +77,9 @@ const metaBook = ref<Book | null>(null)
 const coverBook = ref<Book | null>(null)
 const editBook = ref<Book | null>(null)
 const summary = ref<string | null>(null)
+/** 浮块显隐：避开入场转场 transform 对 fixed 的包含块影响 */
+const footVisible = ref(false)
+let footTimer = 0
 // 排序面板：书架顶部排序按钮拉起（排序方式 + 正序/倒序）
 const sortOpen = ref(false)
 
@@ -212,6 +215,7 @@ const pulseGrid = (): void => {
 onBeforeUnmount(() => {
   cancelFill?.()
   cancelFill = null
+  window.clearTimeout(footTimer)
   // 离开书架前留好滚动位置（打开书 / 去设置再回来都能恢复到原位）
   const el = scrollEl.value
   if (el) {
@@ -793,6 +797,10 @@ onMounted(async () => {
   }
   shelfScroll.top = 0
   shelfScroll.limit = 0
+  // [shuge] 浮块延迟到页面入场转场结束再显示：转场带 transform:scale(.96)，
+  // position:fixed 的包含块会变成 scale 中的祖先导致浮块偏上，
+  // 350ms = leave 130ms + enter 220ms，留够余量
+  footTimer = window.setTimeout(() => { footVisible.value = true }, 350)
 })
 </script>
 
@@ -1063,7 +1071,11 @@ onMounted(async () => {
           这个标签下还没有书
         </p>
 
-        <footer v-if="!selecting" class="shelf__foot" :class="{ 'is-faded': summary }">
+        <footer
+          v-if="!selecting"
+          class="shelf__foot"
+          :class="{ 'is-faded': summary, 'is-hidden': !footVisible }"
+        >
           <span>{{ books.length }} 本 · {{ totalLabel }}</span>
         </footer>
       </template>
@@ -1809,17 +1821,17 @@ onMounted(async () => {
   box-shadow: var(--shadow-card);
   transition: opacity 180ms var(--ease), background-color var(--dur) var(--ease),
     border-color var(--dur) var(--ease);
-  /* [shuge] 切回书架时本视图的入场转场带 transform:scale(.96)，
-     CSS 规范下 position:fixed 的包含块会变成这个 scale 中的祖先，
-     浮块跟着容器缩小而「先偏上」，转场结束 transform 移除才降回正确位置。
-     让浮块延迟到转场结束（220ms）再淡入，全程待在正确位置、看不到跳动。
-     backwards：延迟期间保持首帧 opacity:0。 */
-  animation: footIn 200ms var(--ease) 220ms backwards;
+  /* [shuge] 切回书架时入场转场带 transform:scale(.96)，
+     position:fixed 的包含块会变成 scale 中的祖先导致浮块偏上。
+     JS 控制显隐（footVisible），等转场结束再显示，不用 CSS 动画——
+     动画的 delay 与转场时长对不齐时会闪一下 */
+  opacity: 1;
 }
 
-@keyframes footIn {
-  from { opacity: 0; }
-  to { opacity: 1; }
+/* 未就绪时隐藏（转场期间），就绪后 opacity 过渡到 1 */
+.shelf__foot.is-hidden {
+  opacity: 0;
+  transition: none;
 }
 
 /* 导入结果提示条浮在底部时会正好压在统计行上，先把统计淡出 */
