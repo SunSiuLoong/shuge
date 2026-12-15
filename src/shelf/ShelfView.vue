@@ -1377,13 +1377,14 @@ const onDocPointer = (e: PointerEvent): void => {
 .shelf__scroll {
   flex: 1;
   min-height: 0;
-  /* 底部留白：FAB 与 toast 浮在上面，内容别被压住 */
-  padding: 4px 0 calc(140px + var(--safe-bottom));
+  /* 底部留白：FAB 与 toast 浮在上面，内容别被压住；再加一条 tabbar 高度，
+     最后一排书卡与标签页按钮之间留出呼吸，不贴着底栏 */
+  padding: 4px 0 calc(140px + var(--safe-bottom) + var(--tabbar-h, 0px));
 }
 
 /* 批量操作条要压在最下面一排书上，多留一截才滚得出来 */
 .shelf__scroll.is-selecting {
-  padding-bottom: calc(210px + var(--safe-bottom));
+  padding-bottom: calc(210px + var(--safe-bottom) + var(--tabbar-h, 0px));
 }
 
 .grid {

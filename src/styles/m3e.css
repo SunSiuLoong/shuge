@@ -89,9 +89,10 @@
   transform: scale(0.94);
 }
 
-/* 顶栏工具浮块：容器色药丸，去掉投影 */
+/* [shuge] 顶栏工具区不铺容器色：原先 surface-container-high 色块托住搜索/排序，
+   跟页面底只差一档反而不如透明干净；按钮按压态交给 .icon-btn:active 的 state layer。 */
 [data-style='monet'] .topbar__tools.topbar__tools {
-  --tools-bg: var(--md-surface-container-high, var(--surface-2));
+  --tools-bg: transparent;
   --tools-line: transparent;
   --tools-shadow: none;
   --tools-blur: none;
@@ -125,6 +126,47 @@
   opacity: 0.7;
 }
 
+/* ============ 底部三页导航（navigation bar） ============ */
+/* [shuge] 底栏浮在内容之上 + 毛玻璃：滚动时书卡/列表从按钮后面穿过去，
+   透出的内容被 blur 糊掉，只留下一点柔和的色块；不铺容器色、不画分割线，
+   底栏不再是一条"色带"。 */
+[data-style='monet'] .tabbar.tabbar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 40;
+  background: color-mix(in srgb, var(--bg) 72%, transparent);
+  -webkit-backdrop-filter: blur(18px) saturate(1.25);
+  backdrop-filter: blur(18px) saturate(1.25);
+  border-top: 0;
+}
+
+/* 非选中页签也占满一格：原先只有选中态加左右外边距，格宽不均、图标对不齐；
+   统一 margin + min-height。未选中态给一层更浅的底（secondary-container 26%），
+   三个按钮都像容身在底栏上；当前页那格再加深成完整药丸，一眼分出「在哪 / 在哪能去」。 */
+[data-style='monet'] .tabbar.tabbar .tab {
+  border-radius: var(--m3-full);
+  margin: 6px 8px 0;
+  padding: 10px 0 8px;
+  min-height: 56px;
+  background: color-mix(in srgb, var(--md-secondary-container, var(--accent-soft)) 26%, transparent);
+  color: var(--text-2);
+  transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease);
+}
+
+[data-style='monet'] .tabbar.tabbar .tab:active {
+  background: color-mix(in srgb, var(--md-secondary-container, var(--accent-soft)) 44%, transparent);
+}
+
+/* 选中态：药丸指示器（secondary-container），图标与文字换 on-secondary-container */
+[data-style='monet'] .tabbar.tabbar .tab.is-active {
+  background: var(--md-secondary-container, var(--accent-soft));
+  color: var(--md-on-secondary-container, var(--text));
+  font-weight: 600;
+  border-radius: var(--m3-full);
+}
+
 /* ============ 书卡（filled card） ============ */
 [data-style='monet'] .card.card {
   background: var(--md-surface-container-low, var(--surface));
@@ -139,7 +181,10 @@
 
 [data-style='monet'] .card__cover.card__cover {
   border-radius: var(--m3-md);
-  box-shadow: 0 8px 20px -18px var(--md-primary, var(--accent));
+  /* [m3e] 封面占位上 secondary-container：无封面书不再是灰块，跟整屏莫奈色走；
+     有封面的书这层被图片盖住，不受影响。 */
+  background: var(--md-secondary-container, var(--surface-2));
+  box-shadow: 0 8px 20px -18px var(--md-primary-container, var(--accent));
 }
 
 [data-style='monet'] .card__title.card__title {
@@ -150,8 +195,11 @@
 [data-style='monet'] .card__tag.card__tag,
 [data-style='monet'] .card__tag--more.card__tag--more {
   border-radius: var(--m3-xs);
-  border: 1px solid var(--md-outline-variant, var(--line));
-  color: var(--text-2);
+  border: 1px solid transparent;
+  /* [m3e] 书卡标签行上 tertiary-container：让莫奈第三色（源色相+60°）上屏，
+     与 secondary（选中态）形成主/次/第三色层次。标签是装饰性小元素，上彩不压内容。 */
+  background: var(--md-tertiary-container, var(--accent-soft));
+  color: var(--md-on-tertiary-container, var(--text-2));
 }
 
 [data-style='monet'] .card.card.is-selected .card__cover,
@@ -182,7 +230,7 @@
 
 /* ============ 搜索条（M3 search bar：整条胶囊 + 容器色） ============ */
 [data-style='monet'] .searchbar.searchbar {
-  background: var(--md-surface-container-high, var(--surface-2));
+  background: var(--md-primary-container, var(--surface-2));
   border: 0;
   border-radius: var(--m3-full);
 }
@@ -190,8 +238,11 @@
 [data-style='monet'] .searchbar__scope.searchbar__scope,
 [data-style='monet'] .searchhint.searchhint {
   border-radius: var(--m3-xs);
-  border: 1px solid var(--md-outline-variant, var(--line));
-  color: var(--text-2);
+  border: 1px solid transparent;
+  /* [m3e] 未选中范围 chip 上 tertiary-container：搜索区也带上莫奈第三色，
+     与卡片标签呼应，形成跨屏一致的三色层次。 */
+  background: var(--md-tertiary-container, var(--accent-soft));
+  color: var(--md-on-tertiary-container, var(--text-2));
 }
 
 [data-style='monet'] .searchbar__scope.searchbar__scope.is-active {
@@ -203,7 +254,10 @@
 
 /* ============ 底部统计浮块 ============ */
 [data-style='monet'] .shelf__foot.shelf__foot {
-  background: var(--md-surface-container-high, var(--surface-2));
+  /* [m3e] 统计浮块上 secondary-container：它悬浮在书卡之上，彩色化跟灰阶书卡拉开层次，
+     也让莫奈次色在书架底部有落点（B 档）。 */
+  background: var(--md-secondary-container, var(--surface-2));
+  color: var(--md-on-secondary-container, var(--text));
   border: 0;
   border-radius: var(--m3-full);
   box-shadow: none;
@@ -250,8 +304,8 @@
 }
 
 [data-style='monet'] .btn.btn--primary {
-  background: var(--md-primary, var(--accent));
-  color: var(--on-accent);
+  background: var(--md-primary-container, var(--accent));
+  color: var(--md-on-primary-container, var(--on-accent));
 }
 
 [data-style='monet'] .btn.btn--danger {
@@ -309,9 +363,11 @@
 
 [data-style='monet'] .chip.chip {
   border-radius: var(--m3-xs);
-  border: 1px solid var(--md-outline-variant, var(--line));
-  background: transparent;
-  color: var(--text-2);
+  border: 1px solid transparent;
+  /* [m3e] 未选中 chip 用中性 surface-container 填充替代硬描边，去掉「灰阶描边」的生硬感；
+     不上彩色容器——chip 数量多，全彩会噪，彩留给标签/范围 chip 的 tertiary。 */
+  background: var(--md-surface-container-high, var(--surface-2));
+  color: var(--md-on-surface, var(--text-2));
   min-height: 32px;
   font-weight: 500;
 }
@@ -510,7 +566,10 @@
 }
 
 [data-style='monet'] .batchbar.batchbar {
-  background: var(--md-surface-container-high, var(--surface));
+  /* [m3e] 批量操作栏上 secondary-container（B 档）：它浮在书卡之上，彩色化跟内容区分层，
+     强调「当前处于批量模式」。danger 按钮仍用 error 色，不受影响。 */
+  background: var(--md-secondary-container, var(--surface));
+  color: var(--md-on-secondary-container, var(--text));
   border-radius: var(--m3-xl);
   box-shadow: 0 16px 40px -24px rgba(0, 0, 0, 0.5);
 }

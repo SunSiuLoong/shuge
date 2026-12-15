@@ -493,6 +493,11 @@ export class Paginator extends HTMLElement {
     // 不需要 preventDefault，可仍挂非 passive 监听的话 WebView 每帧都要等主线程
     // 回话，滑动就会时不时顿一下。分页模式必须非 passive（要拦原生滚动自己做翻页）。
     #touchBound
+    // [shuge] 最近一次滚动落点时间戳 + 兜底重锚定时器：用于抑制「滚动未停稳时
+    // resize / expand 用旧 anchor 重锚」——否则换章瞬间图片/字体晚加载会把
+    // 视口拽回上一章开头。
+    #lastScrollAt = -Infinity
+    #pendingReAnchor
     #touchDocs = []
     #touchActive = false
     #lastVisibleRange
@@ -559,6 +564,9 @@ export class Paginator extends HTMLElement {
             grid-column: 1 / -1;
             grid-row: 1 / -1;
             overflow: auto;
+            /* [shuge] 关掉浏览器滚动锚定：裁剪/前插章节时我们自己补偿 scrollTop，
+               不关的话浏览器会再补一次，双倍补偿导致向前读时跳回前面章节 */
+            overflow-anchor: none;
         }
         #header {
             grid-column: 3 / 4;
@@ -605,6 +613,8 @@ export class Paginator extends HTMLElement {
         this.#observer.observe(this.#container)
         this.#container.addEventListener('scroll', () => {
             this.dispatchEvent(new Event('scroll'))
+            // [shuge] 记账「最近还在滚动」，供重锚守卫判断是否停稳
+            this.#lastScrollAt = performance.now()
             // [shuge] 连续滚动：接近已加载内容边缘时立即预载相邻章节，
             // 不等 debounce（手指拖动中跳过——主线程加载会掉帧；松手后的
             // 收尾滚动会再次触发）。#preloadNext 自带 #filling 防重入。
@@ -1075,6 +1085,37 @@ export class Paginator extends HTMLElement {
         const offset = this.size * (this.#rtl ? -page : page)
         return this.#scrollTo(offset, reason, smooth)
     }
+    // [shuge] 滚动是否已停稳：手指仍按住（任意时长的拖动）或刚松手未停稳，
+    // 都算「滚动未落定」
+    #scrollSettled() {
+        return !this.#touchActive
+            && performance.now() - this.#lastScrollAt >= 350
+    }
+    /**
+     * [shuge] 滚动停稳后再重锚：停稳返回 true（立即重锚），仍在滚动 / 停稳窗口内
+     * 返回 false（排一次兜底，等 debounce 落定后用最新 anchor 重锚）。仅连续滚动
+     * 模式有意义，分页模式恒 true。
+     */
+    #reAnchorIfSettled() {
+        if (!this.scrolled) return true
+        if (this.#scrollSettled()) return true
+        clearTimeout(this.#pendingReAnchor)
+        this.#pendingReAnchor = setTimeout(() => {
+            this.#pendingReAnchor = null
+            // [shuge] 到期仍在滑（惯性未停 / 又滑了）：继续等，绝不能拿旧锚点
+            // 把视口拽回去。等真正停稳后 #anchor 已由 #afterScroll 刷新（或仍是
+            // 导航写入的落点），此时重锚才是安全且正确的。
+            if (this.scrolled && !this.#scrollSettled()) {
+                this.#reAnchorIfSettled()
+                return
+            }
+            // [shuge] 兜底用内部 'reanchor'：既不再过停稳守卫（否则仍在滚动时
+            // 会被拦下又排一次兜底、无限空转），又能正常触发 #afterScroll 更新
+            // 锚点（用 'navigation' 会走 justAnchored 吞掉这次落点，进度会算错）。
+            void this.#scrollToAnchor(this.#anchor, 'reanchor')
+        }, 360)
+        return false
+    }
     async scrollToAnchor(anchor, select) {
         return this.#scrollToAnchor(anchor, select ? 'selection' : 'navigation')
     }
@@ -1084,12 +1125,29 @@ export class Paginator extends HTMLElement {
         // #anchor，否则会把读者拽回上一章开头。
         if (anchor != null && typeof anchor !== 'number' && typeof anchor !== 'function') {
             const node = anchor.startContainer ?? anchor
-            if (node && node.isConnected === false) {
+            // [shuge] iframe 被移除后旧文档的节点 isConnected 仍可能为 true，
+            // 还得看 ownerDocument 是否仍属于当前存活视图
+            const doc = node?.ownerDocument
+            const stale = node && (node.isConnected === false
+                || (this.scrolled && doc && doc !== this.#view?.document
+                    && ![...this.#views.values()].some(v => v.document === doc)))
+            if (stale) {
                 console.warn(`[shuge] paginator: drop stale anchor (index=${this.#index})`)
                 return
             }
         }
         this.#anchor = anchor
+        // [shuge] 显式跳转落地后，之前排的「停稳重锚」作废（落点已由本次跳转决定）
+        if (reason === 'navigation' || reason === 'selection') {
+            clearTimeout(this.#pendingReAnchor)
+            this.#pendingReAnchor = null
+        }
+        // [shuge] 滚动模式下，滚动落点驱动的重锚（reason='anchor'，含 resize /
+        // expand 转发）必须等滚动停稳再执行。滑动途中 resize / expand 回调拿到的
+        // 还是上一章的旧 anchor，此刻重锚会把读者拽回上一章开头——正常窗口的
+        // 图片晚加载、系统小窗的频繁 resize 都命中。'navigation' / 'selection'
+        // 是用户主动跳转、'snap' 是翻页吸附、'reanchor' 是停稳兜底，都不拦。
+        if (reason === 'anchor' && this.scrolled && !this.#reAnchorIfSettled()) return
         // [shuge] 连续滚动模式：分数锚点 = 主视图偏移 + 分数×主视图高度；
         // Range/Element 锚点先找到所属视图，再加上该视图在容器内的偏移
         if (this.scrolled && this.#views.size > 0) {
@@ -1472,8 +1530,12 @@ export class Paginator extends HTMLElement {
         this.#primaryIndex = index
         this.#view = view
         this.#index = index
+        // [shuge] 显式传 reason：select 未传时 #scrollToAnchor 的默认参数是
+        // 'anchor'（滚动落点重锚），会被停稳守卫拦下，导致目录 / 下一章箭头 /
+        // 进度条在刚滑过之后跳章失效或延迟回弹。
         await this.#scrollToAnchor((typeof anchor === 'function'
-            ? anchor(view.document) : anchor) ?? 0, select)
+            ? anchor(view.document) : anchor) ?? 0,
+            select ? 'selection' : 'navigation')
         this.#trimDistantViews()
         void this.#preloadNext()
     }
@@ -1682,6 +1744,9 @@ export class Paginator extends HTMLElement {
     }
     destroy() {
         this.#observer.unobserve(this)
+        // [shuge] 关书时取消未落地的兜底重锚，别在已销毁的实例上再碰滚动位置
+        clearTimeout(this.#pendingReAnchor)
+        this.#pendingReAnchor = null
         // [shuge] 多视图：全部销毁并回收章节内容
         for (const [index] of [...this.#views]) this.#destroyView(index)
         if (this.#view) {

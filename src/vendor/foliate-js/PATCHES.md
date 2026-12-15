@@ -18,7 +18,11 @@ vendored 自 johnfactotum/foliate-js，基线 commit 见 `COMMIT.txt`（78914ae�
 | `#turnPage` | try/finally 释放 `#locked`，链路抛异常不再永久卡死 |
 | `View` 新增 `#ready` / `render()` / `expand()` | 只有 section 从 load 完成到 destroy 之间才布局与测量。换章时新 View 挂在 about:blank（无 body）上，这期间容器 resize（系统小窗、系统栏收放）会在空文档上排版并把读者重锚到**上一章开头**；未 ready 时 `render()`/`expand()` 早退。对应上游未合并 PR #166 / #170 |
 | `Paginator.render()` 尾部 | 只有负责定位的视图（分页=当前视图，滚动=主视图）已 ready 才 `#scrollToAnchor(#anchor)`；否则跳过并留一条 warn，避免换章空窗期用旧 anchor 重锚 |
-| `#scrollToAnchor` 入口 | anchor 为 Range/Element 且 `startContainer.isConnected === false`（属已拆掉的旧章节文档）时直接丢弃：既不重锚也不写 `#anchor`，防止 resize/expand 回调晚到一步把画面拽回上一章 |
+| `#scrollToAnchor` 入口 | anchor 为 Range/Element 且所属文档已不属于存活视图（`isConnected === false`，或滚动模式下 `ownerDocument` 不在当前 `#views` / `#view` 内——iframe 移除后旧节点 `isConnected` 仍可能为 true）时直接丢弃：既不重锚也不写 `#anchor`，防止 resize/expand 回调晚到一步把画面拽回上一章 |
+| `:host([flow="scrolled"]) #container` 样式 | 加 `overflow-anchor: none`。`#trimDistantViews()` 裁剪后方章节时手动 `scrollTop -= vSize` 补偿；若不关浏览器滚动锚定，Chromium 会再补一次，双倍补偿导致连续滚动向前跨章时整屏跳回前面章节（小窗下 `maxDistance` 更小、触发更频繁，2026-12 复现并修复） |
+| 滚动事件监听 + `#scrollSettled()` / `#reAnchorIfSettled()` / `#scrollToAnchor` 守卫 | 记录 `#lastScrollAt` 与 `#touchActive`。滚动模式下 `reason='anchor'`（resize / expand 转发）的重锚必须等滚动停稳：未停稳时排 360ms 兜底并在到期时再检查，仍在滑就继续等，绝不用旧 anchor 拽回；`navigation`/`selection` 显式跳转清掉待定重锚。分页模式不受影响 |
+| `#displayScrolled()` 尾部 | 显式向 `#scrollToAnchor` 传 `select ? 'selection' : 'navigation'`。原先直接透传 `select`（多为 undefined），默认参数落到 `'anchor'` 被停稳守卫拦下，目录 / 下一章箭头 / 进度条在刚滑过之后跳章失效或回弹到旧位置 |
+| `destroy()` | 清掉未落地的 `#pendingReAnchor` 定时器，关书后不再碰已销毁实例的滚动位置 |
 
 更早的本地补丁（先于本清单建立，行号为当时值）：
 

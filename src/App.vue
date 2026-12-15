@@ -143,6 +143,9 @@ onMounted(() => {
   display: flex;
   flex-direction: column;
   height: 100%;
+  /* [shuge] 底栏走 absolute 浮在内容之上（见 m3e.css .tabbar），
+     用这个容器当定位参照，滚动内容才能从底栏后面穿过去 */
+  position: relative;
 }
 
 .app-main {
@@ -151,19 +154,22 @@ onMounted(() => {
   /* 转场的 out-in 模式要求子元素单根，这里就是各视图本身 */
   display: flex;
   flex-direction: column;
-  /* 贴底浮块（书架统计条/FAB/导入提示）的底部偏移：
-     有 tabbar 时让开一条 tabbar 的高度，没有则为 0。
-     各页 scoped 样式读这个变量，避免写死高度。 */
-  --tabbar-h: 0px;
-}
-
-.app-main.has-tabbar {
-  --tabbar-h: calc(54px + var(--safe-bottom));
+  /* [shuge] 有 tabbar 时它 absolute 浮在内容之上（见 m3e.css），
+     这里不再扣掉 tabbar 高度：滚动区铺满整屏，底部留白由各页自己加 */
 }
 
 .app-main > * {
   flex: 1;
   min-height: 0;
+  /* 路由切换时元素可能短暂落在这个容器里，靠它当定位参照，
+     页面内浮块（FAB、贴底浮条）的 bottom 才会以整屏为基准 */
+  position: relative;
+}
+
+.app-main.has-tabbar > * {
+  /* [shuge] 底栏大约 54px（屏幕底部安全区已包含在底栏的 padding 里），
+     各页贴底浮块（FAB、统计条）要再往上让出这一截 */
+  --tabbar-h: calc(54px + var(--safe-bottom));
 }
 
 .sw-toast {

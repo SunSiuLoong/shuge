@@ -32,16 +32,44 @@ const savePersist = (data: Record<string, PersistEntry>): void => {
   } catch { /* 存储满等，忽略 */ }
 }
 
+/** 网页端调试用的 relay 地址（APK 不走它，直接用原生 HTTP） */
+const relayBase = (): string => {
+  try { return (localStorage.getItem('shuge.feedRelay.v1') ?? '').trim().replace(/\/+$/, '') } catch { return '' }
+}
+
 /** 清空本次会话的内存缓存（健康检查/拉取前可选调用） */
 export const clearMemCache = (): void => memCache.clear()
 
-/** 同步抓一个 URL，返回正文；失败返回 null */
+/**
+ * 同步抓一个 URL，返回正文；失败返回 null。
+ *
+ * 优先走原生桥（APK 里的 ShugeSync，HttpURLConnection 同步请求）：引导型源要的是
+ * 「真能连上」而不是「浏览器同源策略允许」。实测同一台手机，WebView 同步 XHR 对
+ * www.yck2026.fun 直接 NetworkError（对方没给 CORS 头），原生通道 832ms 返回 200。
+ * 网页端没有这个桥，退回同步 XHR。
+ */
 const ajaxSync = (url: string, headers?: Record<string, string>): string | null => {
+  const native = (window as unknown as { ShugeSync?: { get(u: string, h: string): string } }).ShugeSync
+  if (native && typeof native.get === 'function') {
+    try {
+      const raw = native.get(url, JSON.stringify(headers ?? {}))
+      const envelope = JSON.parse(raw) as { ok?: boolean; body?: string }
+      return envelope?.ok ? String(envelope.body ?? '') : null
+    } catch {
+      return null
+    }
+  }
   try {
+    // 网页端：方括号里的发布页/镜像站通常不带 CORS 头，同步 XHR 直连会被拦。
+    // 配了 relay 就同步打中继（中继返回 ACAO:*），和 fetchUrl 的网页路径保持一致。
+    const relay = relayBase()
+    const target = relay ? `${relay}/api/rss/?to=${encodeURIComponent(url)}` : url
     const xhr = new XMLHttpRequest()
-    xhr.open('GET', url, false) // 同步
-    xhr.setRequestHeader('User-Agent', getUA())
-    if (headers) for (const [k, v] of Object.entries(headers)) { try { xhr.setRequestHeader(k, v) } catch { /* 忽略非法头 */ } }
+    xhr.open('GET', target, false) // 同步
+    if (!relay) {
+      xhr.setRequestHeader('User-Agent', getUA())
+      if (headers) for (const [k, v] of Object.entries(headers)) { try { xhr.setRequestHeader(k, v) } catch { /* 忽略非法头 */ } }
+    }
     // 同步 XHR 不能设 timeout（浏览器禁止），靠整体调用方超时兜底
     xhr.send(null)
     if (xhr.status >= 200 && xhr.status < 400) return xhr.responseText
@@ -60,15 +88,12 @@ const ajaxSync = (url: string, headers?: Record<string, string>): string | null 
  */
 const headLatency = (url: string, timeout = 5000): number => {
   const t0 = Date.now()
-  try {
-    const xhr = new XMLHttpRequest()
-    xhr.open('HEAD', url, false)
-    xhr.timeout = timeout
-    xhr.send(null)
-    return Date.now() - t0
-  } catch {
-    return 99999
-  }
+  void timeout
+  // 同步 XHR 不能设 timeout（会抛 InvalidAccessError）；能测的前提是「真的连上了」，
+  // 连不上的一律给个足够大的数，避免被引导 JS 的 tm<900 判定当成最快
+  const body = ajaxSync(url)
+  console.warn(`[latency] ${Date.now() - t0}ms ${body == null ? 'FAIL' : 'ok'} ${url}`)
+  return body == null ? 99999 : Date.now() - t0
 }
 
 const UA =
@@ -117,9 +142,36 @@ const Jsoup = {
     const doc = new DOMParser().parseFromString(html, 'text/html')
     return wrapEl(doc.documentElement)
   },
-  connect: (url: string) => ({
-    timeout: (_ms: number) => ({ ignoreContentType: () => ({ followRedirects: () => ({ method: () => ({ execute: () => ({ body: ajaxSync(url) ?? '' }) }) }) }) }),
-  }),
+  connect: (url: string): unknown => connectChain(url),
+}
+
+/**
+ * Jsoup.connect(url) 的链式调用模拟：任何方法都返回自身，execute() 才真发请求。
+ *
+ * execute() 失败必须抛异常。引导 JS 的测速是
+ *   try { Jsoup.connect(url)....execute() } catch(err) {}
+ *   if (tm<900) {...} if (tm<mint) {mint=tm; surl=url}
+ * 不抛的话，连不上的域名也会被算进「耗时」，而失败往往返回得比成功更快，
+ * 结果整条源被钉在一个死域名上（真机实测挑中已停的 www.yckceo.com，报 Connection reset）。
+ * 抛出去，引导 JS 的 catch 才会跳过它；全都不通时 surl 保持发布页默认域名。
+ */
+const connectChain = (url: string): unknown => {
+  const api: Record<string, unknown> = {
+    execute: (): { body: string } => {
+      const t0 = Date.now()
+      const body = ajaxSync(url)
+      console.warn(`[probe] ${Date.now() - t0}ms ${body == null ? 'FAIL' : 'ok'} ${url}`)
+      if (body == null) throw new Error(`connect failed: ${url}`)
+      return { body }
+    },
+  }
+  api.get = (): unknown => (api.execute as () => unknown)()
+  api.post = (): unknown => (api.execute as () => unknown)()
+  api.response = (): unknown => (api.execute as () => unknown)()
+  const chain: unknown = new Proxy(api, {
+    get: (target, key) => (key in target ? target[key as string] : (): unknown => chain),
+  })
+  return chain
 }
 
 /**
@@ -253,6 +305,7 @@ export const evalJsUrl = (url: string, globals: Record<string, unknown>): string
     // 解法：包一层 eval，eval 的返回值就是脚本最后一个表达式的值（非严格模式）。
     const fn = new Function(...keys, `return eval(${JSON.stringify(code)})`)
     const out = fn(...keys.map((k) => globals[k]))
+    console.warn('[jsapi] sourceUrl 求值结果 =', out == null ? '(null)' : String(out).trim())
     return out != null ? String(out).trim() : ''
   } catch (e) {
     // 兜底：当单表达式求值

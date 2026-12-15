@@ -17,5 +17,9 @@ public class MainActivity extends BridgeActivity {
         // App 内置浏览器（整屏 WebView，Cookie 与社区 HTTP 桥共用）
         registerPlugin(InAppWebPlugin.class);
         super.onCreate(savedInstanceState);
+
+        // 同步 HTTP 桥：订阅源里 legado 风格的引导 JS 用 java.ajax / Jsoup.connect 同步取网页，
+        // WebView 的同步 XHR 受 CORS 限制（镜像站不给 CORS 头就全灭），原生通道没有这层限制
+        getBridge().getWebView().addJavascriptInterface(new SyncHttpBridge(), "ShugeSync");
     }
 }

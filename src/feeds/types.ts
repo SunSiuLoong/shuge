@@ -47,6 +47,8 @@ export interface Feed {
   iconUrl?: string
   /** 站点编码，空 = 自动嗅探 */
   charset?: string
+  /** 自定义 JS 库（legado 的 jsLib 字段）。地址发布页型源把「起始页 → 落地路径」映射存在这里，取订阅源落地路径用 */
+  jsLib?: string
   /** 分组名，空 = 未分组 */
   group?: string
   /** 自定义 HTTP 请求头（JSON 字符串，legado 的 header 字段） */

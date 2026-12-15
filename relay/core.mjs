@@ -48,7 +48,7 @@ const CORS = {
   'access-control-allow-origin': '*',
   'access-control-allow-methods': 'GET,POST,PUT,DELETE,PROPFIND,PROPPATCH,MKCOL,COPY,MOVE,OPTIONS',
   'access-control-allow-headers': 'authorization,content-type,depth,destination,overwrite',
-  'access-control-expose-headers': 'dav,content-length',
+  'access-control-expose-headers': 'dav,content-length,x-final-url',
 }
 
 const SOURCES = new Set(['qidian', 'fanqie', 'yousuu', 'lkong'])
@@ -470,6 +470,7 @@ export const handler = async (request) => {
       const out = new Headers(CORS)
       const ct = upstream.headers.get('content-type')
       if (ct) out.set('content-type', ct)
+      if (upstream.url) out.set('x-final-url', upstream.url)
       return new Response(buf, { status: upstream.status, headers: out })
     } catch (e) {
       return json({ error: e instanceof Error ? e.message : String(e) }, 502)

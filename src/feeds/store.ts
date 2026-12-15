@@ -7,6 +7,42 @@ import { setJsGlobals, clearJsGlobals, clearVars } from './engine'
 import type { Feed, FeedItem } from './types'
 
 /**
+ * 从源自带的 jsLib（地址发布页型源的 qiehuanlib 起始页映射）里提取订阅源落地路径。
+ *
+ * 这类源的 sourceUrl 靠 JS 算出当前活域名，只得到一个裸域名（如 https://www.yck2026.fun），
+ * 而「订阅源合集」项目列表其实挂在子路径上。路径不写死，从源自己的 jsLib 取：
+ *   qiehuanlib=[{首页:""},{阅读:"/yuedu/index/index.html"},...,{订阅源合集:"/yuedu/rsss/index.html"}];
+ * 优先取「订阅源合集」，没有再取「订阅源」，取不到回退「阅读」首页，都没有就返回 ''（用裸域名）。
+ * 返回的路径带前导斜杠、不带尾斜杠（'' 表示不加路径）。
+ */
+const landingPathFromJsLib = (jsLib: string | undefined): string => {
+  if (!jsLib) return ''
+  const collectPaths = (label: string): string[] => {
+    const out: string[] = []
+    const all = jsLib.match(new RegExp(`\\{[^{}]*?${label}[^{}]*?:\\\\?"[^"\\\\}]+`, 'g'))
+    for (const m of all ?? []) {
+      const v = new RegExp(`:\\\\?"([^"\\\\}]+)`).exec(m)
+      if (v?.[1]) out.push(v[1])
+    }
+    return out
+  }
+  for (const label of ['订阅源合集', '订阅源', '阅读']) {
+    for (const p of collectPaths(label)) {
+      const path = p.startsWith('/') ? p : `/${p}`
+      if (/^\/[\w./-]+$/.test(path) && !path.endsWith('/')) return path
+    }
+  }
+  return ''
+}
+
+/** 引导代码里的发布页域名（如 yckceo.vip）。镜像都挂时 sourceUrl 会落回这个默认域名 */
+const publishHostOf = (code: string): string => {
+  const m = /https?:\/\/[^\s'"`,)\\]+/.exec(code)
+  if (!m) return ''
+  try { return new URL(m[0]).hostname } catch { return '' }
+}
+
+/**
  * 订阅源存储层：CRUD + 拉取入库。
  *
  * 去重靠 [feedId+guid] 唯一索引（guid = 文章 link，没 link 用 title）。
@@ -110,27 +146,35 @@ export interface FetchReport {
   error?: string
 }
 
-/**
- * 拉一个源的最新文章并入库（增量合并，保留已读状态）。
- * 返回报告供 UI 提示。失败时不抛，把错误塞进报告（调用方决定怎么提示）。
- */
-export const fetchFeed = async (feed: Feed, relay?: string): Promise<FetchReport> => {
-  const base: FetchReport = { feedId: feed.id!, added: 0, updated: 0, hit: 0, ok: false }
-  if (!feed.id) return { ...base, error: '源未入库' }
-  try {
-    // [shuge] legado 全局注入：引导型源靠 header 里的 JS 自动选活域名，
-    // sourceUrl 是 http@js:eval(cache.getFromMemory(...))。求值前先注入全套全局。
-    clearMemCache()
-    clearVars()
-    const globals = buildLegadoGlobals({ baseUrl: feed.sourceUrl, source: { sourceUrl: feed.sourceUrl, name: feed.name } })
-    setJsGlobals(globals)
+export interface ResolvedTarget {
+  /** 实际要抓/打开的地址（@js: 引导源已求值，并补上 jsLib 里的落地路径） */
+  url: string
+  /** 引导 JS 算出的 HTTP 头（如 User-Agent） */
+  headers?: Record<string, string>
+}
 
+/**
+ * 解析订阅源的真实地址。
+ *
+ * 普通源 sourceUrl 原样返回；地址发布页型引导源（sourceUrl 是 http@js:...）先跑原生预引导
+ * 或同步引导 JS 选出活域名，再按 jsLib 里的起始页映射补上落地路径。
+ */
+export const resolveFeedUrl = async (feed: Feed): Promise<ResolvedTarget> => {
+  // [shuge] legado 全局注入：引导型源靠 header 里的 JS 自动选活域名，
+  // sourceUrl 是 http@js:eval(cache.getFromMemory(...))。求值前先注入全套全局。
+  clearMemCache()
+  clearVars()
+  const globals = buildLegadoGlobals({ baseUrl: feed.sourceUrl, source: { sourceUrl: feed.sourceUrl, name: feed.name } })
+  setJsGlobals(globals)
+  try {
     // header 可能是 JSON（HTTP 头）也可能是 @js: 引导 JS。@js: 先执行，末尾 JSON.stringify 的返回值当 HTTP 头
     let customHeaders: Record<string, string> | undefined
+    let publishHost = ''
     const headerRaw = (feed.header ?? '').trim()
     if (headerRaw.startsWith('@js:')) {
       // 引导 JS：跑一遍（内部 cache.putMemory 存真实域名）。返回值若是 JSON 串则当作 HTTP 头
       const bootCode = headerRaw.slice(4)
+      publishHost = publishHostOf(bootCode)
       let bootOut = ''
       try {
         const keys = Object.keys(globals)
@@ -155,14 +199,38 @@ export const fetchFeed = async (feed: Feed, relay?: string): Promise<FetchReport
     let targetUrl = feed.sourceUrl
     if (isJsUrl(targetUrl)) {
       const evaled = evalJsUrl(targetUrl, globals)
-      if (evaled) targetUrl = evaled
+      if (evaled) {
+        targetUrl = evaled
+        // [shuge] 地址发布页型源只算出裸域名，而订阅源项目列表挂在子路径（源自带 jsLib 里
+        // 的起始页映射）。裸域名落地会是导航首页，命中的不是订阅源项目，这里补上落地路径。
+        // 镜像全挂时会退回发布页默认域名；这时别硬拼子路径（必然 404），直接显示发布页兜底。
+        let fellBackToPublish = false
+        try { fellBackToPublish = !!publishHost && new URL(evaled).hostname === publishHost } catch { /* 忽略 */ }
+        const path = fellBackToPublish ? '' : landingPathFromJsLib(feed.jsLib)
+        if (path) {
+          try { targetUrl = new URL(path, evaled.replace(/\/+$/, '')).href } catch { /* 保持裸域名 */ }
+        }
+      }
     }
+    return { url: targetUrl, headers: customHeaders }
+  } finally {
+    clearJsGlobals()
+  }
+}
 
+/**
+ * 拉一个源的最新文章并入库（增量合并，保留已读状态）。
+ * 返回报告供 UI 提示。失败时不抛，把错误塞进报告（调用方决定怎么提示）。
+ */
+export const fetchFeed = async (feed: Feed, relay?: string): Promise<FetchReport> => {
+  const base: FetchReport = { feedId: feed.id!, added: 0, updated: 0, hit: 0, ok: false }
+  if (!feed.id) return { ...base, error: '源未入库' }
+  try {
+    const { url: targetUrl, headers: customHeaders } = await resolveFeedUrl(feed)
     const res = await fetchUrl(targetUrl, {
       relay: relay ?? feedRelay.value,
       headers: customHeaders,
     })
-    clearJsGlobals()
     if (!res.ok) {
       return { ...base, error: `HTTP ${res.status}${res.error ? ` · ${res.error}` : ''}` }
     }

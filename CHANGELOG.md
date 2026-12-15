@@ -2,6 +2,16 @@
 
 版本号按打包顺序递增，同一版本在同一天内可能多次重打。技术细节与踩坑见 [`docs/decisions.md`](docs/decisions.md)。
 
+## v1.33.1 · 2026-12-16（滚动模式向前跳章修复 + 订阅源网站入口）
+
+- **滚动模式向前跳章跳回前面章节（修复）**：
+  - `paginator.js` 滚动容器加 `overflow-anchor: none`。`#trimDistantViews()` 裁剪后方章节时手动 `scrollTop -= vSize` 补偿，Chromium 自带的滚动锚定会再补一次，双倍补偿导致连续向下滚时整屏倒退两章（小窗 `maxDistance` 更小触发更频繁）。
+  - 停稳守卫重做：`#scrollSettled()` + 会重新检查、继续等待的兜底定时器，滚动未停稳时绝不用旧 anchor 重锚；`navigation`/`selection` 跳转落地后取消待定重锚。
+  - `#displayScrolled()` 显式传 `'navigation'` / `'selection'`，刚滑过之后点下一章箭头 / 目录 / 进度条不再被守卫吞掉或回弹。
+  - 旧 anchor 丢弃同时检查 `ownerDocument` 是否仍属存活视图；`destroy()` 清定时器。
+- **订阅源改为「网站入口」**：主界面列源图标 + 名称，点进去打开该源站网页（抓 HTML → 清洗优化 → 阅读样式）；源仓库导入放开 `http(s)` / `http@js:` 源；引导 JS 真正跑通（链式 Proxy 修复、Android `ShugeSync` 原生同步 HTTP 桥、网页端走 relay、发布页兜底）。
+- **底栏浮层化**：monet 底栏改为浮在内容上的毛玻璃药丸，书架 / 我的底部留白跟着调；书卡标签与范围 chip 上 tertiary 容器色。
+
 ## v1.33.0 · 2026-12-07（书架/订阅源 UI 七项调整 + 搜索框交互重构 + 液态玻璃 + 莫奈取色重写 + 排版双模式）
 
 - **书架顶栏**：搜索与排序位置调换，搜索在左、排序在右。

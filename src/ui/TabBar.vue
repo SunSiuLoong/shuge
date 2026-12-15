@@ -51,8 +51,10 @@ const go = (path: string): void => navigate(path)
   display: flex;
   align-items: stretch;
   padding-bottom: var(--safe-bottom);
-  background: var(--surface);
-  border-top: 1px solid var(--line);
+  /* [shuge] 浮在内容之上的一层（配合 m3e.css 的毛玻璃）：
+     不在这里铺实底，滚动时页面内容从按钮后面穿过去，由外观样式决定给不给 blur */
+  position: relative;
+  z-index: 40;
 }
 
 .tab {

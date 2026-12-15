@@ -165,7 +165,7 @@ export const fetchUrl = async (
       status: res.status,
       text,
       bytes: buf.byteLength,
-      finalUrl: url,
+      finalUrl: res.headers.get('x-final-url') || url,
     }
   } catch (e) {
     return {

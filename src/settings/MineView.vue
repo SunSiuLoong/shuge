@@ -48,7 +48,8 @@ const open = (key: string): void => navigate(`/settings/${key}`)
 }
 .mine__scroll {
   flex: 1;
-  padding: 10px 16px calc(24px + var(--safe-bottom));
+  /* 底部留白：给浮在上面的底栏（约 54px + 安全区）留位，末尾说明不压在按钮后面 */
+  padding: 10px 16px calc(78px + var(--safe-bottom));
 }
 .note {
   margin: 18px 2px 0;
